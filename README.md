@@ -25,6 +25,23 @@ the request lies outside it: a TQ RoboDrive ILM 115x25 (star-serial: 0.281 N·m/
 URDF's limits. The region is drawn only; the simulation keeps the URDF's 90 N·m clip, as in training, so the applied
 torque never leaves it and only the request shows what the motors could not give.
 
+## Parkour course
+
+The *Scene* choice (page panel or `?scene=course`, server slider, `--headless course`) swaps the terrain for a course of a 0.4 m step up, a
+0.69 m gap, a 0.4 m step down and a slab 1.02 m above the floor with its top 3 m up, so it cannot be jumped. Its *level*
+is training's difficulty r for all four (step r m, gap 0.05 + 1.6 r m, slab 1.3 − 0.7 r m up). One expert of
+`raiway_parkour_crawl` runs each obstacle: jumpup, gap, jumpdown and crawl, which lies back to pass under the slab. Each
+follows training's goal command toward a goal 1 m past its obstacle. Its velocity (at most 1 m/s) slows inside 1 m of
+the goal, and its yaw rate turns toward it. At the goal, with both wheels down and upright again, the next expert takes
+over from the robot's state. That is the same relay start training spawns from. The experts read training's two-layer
+voxel scan without its noise: per point, the floor below the axle midpoint and the clearance up to a ceiling. They drive
+EM-MOR actuators at the 78 N·m effort and 56 V bus they trained with, on 0.65 restitution. Contact with anything other
+than a wheel ends a run, except that a body may graze the slab.
+
+```bash
+./build/raiway_demo --headless course 20 [first obstacle 0-3] [level]   # prints each handover, fall and finish
+```
+
 ## Browser page
 
 Needs Emscripten **4.0.0** (the version the RaiSim WebAssembly SDK is built with):
@@ -72,11 +89,27 @@ It adds `policies/<name>/policy.txt` and its line in `policies.txt`, and writes 
 `policy.txt` holds the observation normalizer, the actor (LeakyReLU, `action_bound` tanh) and the optional estimator.
 Rebuild the page (or push) after an export.
 
+The course's experts live in `experts/<task>/policy.txt` (format 2: the goal command inside the observation, the
+estimator over six proprioceptive frames, effort, actuator, material, goal law and lie-back limits). Re-export one with
+the training conda env's python:
+
+```bash
+python tools/export_expert.py -w <RUN>/full_N.pt                         # a run of raiway_parkour_crawl (has git_info.txt)
+python tools/export_expert.py -w <WARM>/full_N.pt --env_cfg <cfg.yaml>   # a checkpoint whose cfg predates the env, e.g. warm_gap
+```
+
+The task comes from the run's cfg. `--env_cfg` names the training `cfg.yaml` (tasks block folded for the task) that
+gives the time steps, actuator, materials and goal law. Then `tools/parity.sh <training repo> <data dir> [env cfg]
+[python]` rolls each exported expert out in the training env through its python module, with every randomization and
+neighbouring level off. It replays the states through the demo's controller and fails if the normalized observation,
+estimate or action differ by more than 1e-3. It also prints how far the demo's own physics drifts from training's.
+
 ## Code
 
-- `src/raiway_core.hpp` — terrains, policy loading and the controller: the deployed part of `SegwayController.hpp`
-  and `Environment.hpp` (observation, estimator history, PD at 2.5 ms substeps, resets, `cfg.yaml` material
-  defaults, no randomization).
+- `src/raiway_core.hpp` — terrains, the parkour course, policy loading and the controller: the deployed part of
+  `SegwayController.hpp` and `Environment.hpp` (observation, estimator history, PD at 2.5 ms substeps, resets,
+  `cfg.yaml` material defaults, no randomization; for the experts the voxel scan, goal law, actuators and handover).
+- `tools/` — the experts' export and the parity test against the training env.
 - `src/raiway_web.cpp` — the browser page: Rayrai rendering, ImGui panel, keys.
 - `src/raiway_demo.cpp` — the native server, remote keys and `--headless`.
 

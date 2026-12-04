@@ -48,3 +48,9 @@ if(X11_FOUND)
     target_link_libraries(raiway_demo PRIVATE X11::X11)
 endif()
 target_compile_options(raiway_demo PRIVATE $<$<CONFIG:Release>:-O3>)
+
+# tools/parity_dump.py's training rollouts replayed through the demo's controller
+add_executable(raiway_parity tools/parity_test.cpp)
+target_include_directories(raiway_parity PRIVATE src "${RAISIM2LIB_DIR}/examples/include")
+target_link_libraries(raiway_parity PRIVATE raisim::raisim pthread)
+target_compile_options(raiway_parity PRIVATE $<$<CONFIG:Release>:-O3>)

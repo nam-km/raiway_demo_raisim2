@@ -1,6 +1,7 @@
-// Raiway, a wheel-legged biped, drives its perceptive RL policy over stairs, blocks, holes and hurdles.
-// The viewer's Controls window and the arrow keys, held on this display or sent by web/keys.py from
-// another computer, give the velocity command; the Controls window also chooses terrain, level and policy.
+// Raiway, a wheel-legged biped, drives its perceptive RL policy over stairs, blocks, holes and hurdles, or runs a
+// parkour course with one expert per obstacle. The viewer's Controls window and the arrow keys, held on this display
+// or sent by web/keys.py from another computer, give the velocity command; the Controls window also chooses the
+// scene, terrain, level and policy. On the course each expert follows a goal past its obstacle instead.
 
 #include <arpa/inet.h>
 #include <fcntl.h>
@@ -140,9 +141,37 @@ int terrainIndex(const std::string& name) {
   return int(it - kTerrainNames.begin());
 }
 
+/// --headless course <seconds> [first obstacle] [level]: runs the parkour course from before that obstacle and prints each handover, fall and finish.
+int runCourse(raisim::World& world, RaiwayDemo& demo, int argc, char* argv[]) {
+  const double seconds = std::stod(argv[3]);
+  const int first = argc > 4 ? std::stoi(argv[4]) : 0;
+  const double level = argc > 5 ? std::stod(argv[5]) : kCourseLevel;
+  demo.setCourse(parkourCourse(level), first);
+  const int steps = int(std::lround(seconds / demo.policy().conDt));
+  int falls = 0, resets = 0, finishes = 0, mostPassed = 0;
+  for (int step = 0; step < steps; step++) {
+    demo.control(0.0, 0.0);
+    for (int k = 0, n = demo.substeps(); k < n; k++) {
+      demo.applyPd();
+      world.integrate();
+    }
+    const int passed = demo.obstaclesPassed();
+    mostPassed = std::max(mostPassed, passed);
+    if (demo.checkEpisode()) {
+      resets++;
+      falls += demo.lastResetWasFall();
+      finishes += !demo.lastResetWasFall() && first + passed == int(demo.course().obstacles.size());
+    }
+  }
+  std::cout << "course level " << level << " from obstacle " << first << " (" << demo.course().obstacles[first].task << "): at most " << mostPassed
+            << " obstacles passed in one run, " << finishes << " finishes, " << falls << " falls, " << resets << " resets in " << seconds << " s" << std::endl;
+  return 0;
+}
+
 /// --headless <terrain> <vx> <wz> <seconds> [level] [policy index]: drives without a server and prints the tracking.
 int runHeadless(raisim::World& world, RaiwayDemo& demo, int argc, char* argv[]) {
-  RSFATAL_IF(argc < 6, "usage: raiway_demo --headless <terrain> <vx> <wz> <seconds> [level] [policy index]")
+  if (argc > 3 && std::string(argv[2]) == "course") return runCourse(world, demo, argc, argv);
+  RSFATAL_IF(argc < 6, "usage: raiway_demo --headless <terrain> <vx> <wz> <seconds> [level] [policy index], or --headless course <seconds> [first obstacle] [level]")
   const int terrain = terrainIndex(argv[2]);
   const double vx = std::stod(argv[3]), wz = std::stod(argv[4]), seconds = std::stod(argv[5]);
   const double level = argc > 6 ? std::stod(argv[6]) : 1.0;
@@ -213,16 +242,20 @@ int main(int argc, char* argv[]) {
   const size_t levelSlider = server.addSlider("Terrain level", 0.0, 1.0, 1.0);
   const size_t policySlider = server.addSlider("Policy (" + policyNames + ")", 0.0, double(demo.policies().size() - 1), 0.0);
   const size_t resetSlider = server.addSlider("Reset (move to reset)", 0.0, 1.0, 0.0);
+  const size_t sceneSlider = server.addSlider("Scene (0 terrain, 1 parkour course: jumpup, gap, jumpdown, crawl experts)", 0.0, 1.0, 0.0);
+  const size_t courseLevelSlider = server.addSlider("Course level (training difficulty)", 0.0, 1.0, kCourseLevel);
   server.setBindLoopbackOnly(!lan);
   server.launchServer(port);
   server.focusOn(demo.robot());
   raisim_examples::warnIfNoClientConnected(server);
   auto* scanVisual = server.addInstancedVisuals("scan points", raisim::Shape::Sphere, {0.03, 0.03, 0.03}, {1.0, 0.4, 0.1, 1.0}, {1.0, 0.4, 0.1, 1.0});
   scanVisual->resize(demo.scanPoints().size());
+  auto* goalVisual = server.addVisualSphere("goal", 0.08, 0.1, 0.85, 0.3, 0.9);
 
   using Clock = std::chrono::steady_clock;
-  int applied[3] = {1, 100, 0};
-  int pending[3] = {1, 100, 0};
+  const int courseLevel = int(std::lround(100.0 * kCourseLevel));
+  int applied[5] = {1, 100, 0, 0, courseLevel};
+  int pending[5] = {1, 100, 0, 0, courseLevel};
   Clock::time_point changed = Clock::now();
   double lastReset = server.getSlider(resetSlider);
   HeldKeys keys;
@@ -241,24 +274,32 @@ int main(int argc, char* argv[]) {
       wz = held.turn * server.getSlider(keyWzSlider);
     }
     if (held.reset || remote.reset) demo.reset();
-    /// a dragged slider settles for half a second before its terrain, level or policy is rebuilt
-    const int wanted[3] = {int(std::lround(server.getSlider(terrainSlider))), int(std::lround(100.0 * server.getSlider(levelSlider))),
-                           int(std::lround(server.getSlider(policySlider)))};
-    for (int i = 0; i < 3; i++)
+    /// a dragged slider settles for half a second before its scene, terrain, level or policy is rebuilt
+    const int wanted[5] = {int(std::lround(server.getSlider(terrainSlider))), int(std::lround(100.0 * server.getSlider(levelSlider))),
+                           int(std::lround(server.getSlider(policySlider))), int(std::lround(server.getSlider(sceneSlider))),
+                           int(std::lround(100.0 * server.getSlider(courseLevelSlider)))};
+    for (int i = 0; i < 5; i++)
       if (wanted[i] != pending[i]) { pending[i] = wanted[i]; changed = Clock::now(); }
     if (Clock::now() - changed > std::chrono::milliseconds(500)) {
       if (pending[2] != applied[2]) {
         applied[2] = pending[2];
         demo.setPolicy(applied[2]);
-        scanVisual->resize(demo.scanPoints().size());
-        std::cout << "policy " << demo.policy().label << std::endl;
+        std::cout << "policy " << demo.policies()[applied[2]].label << std::endl;
       }
-      if (pending[0] != applied[0] || pending[1] != applied[1]) {
-        applied[0] = pending[0];
-        applied[1] = pending[1];
-        demo.setTerrain(applied[0], applied[1] / 100.0);
-        std::cout << kTerrainNames[applied[0]] << " at level " << applied[1] / 100.0 << std::endl;
+      const bool terrainChanged = pending[0] != applied[0] || pending[1] != applied[1];
+      if (pending[3] != applied[3] || (demo.onCourse() ? pending[4] != applied[4] : terrainChanged)) {
+        for (int i : {0, 1, 3, 4}) applied[i] = pending[i];
+        if (applied[3]) {
+          demo.setCourse(parkourCourse(applied[4] / 100.0));
+          std::cout << "parkour course at level " << applied[4] / 100.0 << std::endl;
+        } else {
+          demo.setTerrain(applied[0], applied[1] / 100.0);
+          std::cout << kTerrainNames[applied[0]] << " at level " << applied[1] / 100.0 << std::endl;
+        }
+        controlDue = true;
+        tick = 0;
       }
+      if (scanVisual->count() != demo.scanPoints().size()) scanVisual->resize(demo.scanPoints().size());
     }
     const double resetValue = server.getSlider(resetSlider);
     if (resetValue != lastReset) {
@@ -268,6 +309,9 @@ int main(int argc, char* argv[]) {
     if (controlDue) {
       demo.control(vx, wz);
       for (size_t i = 0; i < demo.scanPoints().size(); i++) scanVisual->setPosition(i, demo.scanPoints()[i]);
+      /// the goal floats at the axle height of a robot standing on its floor; off the course it is parked under the map
+      const Eigen::Vector2d goal = demo.onCourse() ? demo.goal() : Eigen::Vector2d(0.0, 0.0);
+      goalVisual->setPosition(goal[0], goal[1], demo.onCourse() ? demo.course().topAt(goal[0]) + kWheelRadius : -10.0);
       controlDue = false;
     }
     demo.applyPd();

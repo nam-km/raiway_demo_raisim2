@@ -9,6 +9,8 @@
 #include <fstream>
 #include <functional>
 #include <iostream>
+#include <limits>
+#include <optional>
 #include <random>
 #include <string>
 #include <vector>
@@ -30,6 +32,16 @@ constexpr double kFallHoldTime = 1.0;
 /// cfg.yaml's restitution coeff_default, with its 0.1 m/s threshold
 constexpr double kDefaultRestitution = 0.5;
 const std::vector<std::string> kTerrainNames{"flat", "stairs", "steps", "holes", "hurdles"};
+/// raiway_parkour_crawl's experts, one per obstacle kind, read from rsc/raiway/experts/<task>/policy.txt
+const std::vector<std::string> kExpertTasks{"jumpup", "gap", "jumpdown", "crawl"};
+/// the experts' scan (SegwayController.hpp): 4 lines x 53 points from 1 m behind to 3 m ahead of the axle midpoint, in its yaw frame
+constexpr int kLinePoints = 53, kScanLines = 4, kExpertScan = kLinePoints * kScanLines;
+constexpr double kLineBack = 1.0, kLineFront = 3.0, kScanClip = 2.0;
+constexpr std::array<double, 2> kLineY{0.3, 0.1};
+/// a finished course restarts after this
+constexpr double kCourseRestartTime = 2.0;
+/// the course's default training difficulty r: a 0.4 m step up, a 0.69 m gap, a 0.4 m step down, a slab 1.02 m up
+constexpr double kCourseLevel = 0.4;
 
 double xAt(int i) { return kX0 + i * kGrid; }
 double yAt(int j) { return kY0 + j * kGrid; }
@@ -128,6 +140,60 @@ Terrain makeTerrain(int type, double level) {
   }
 }
 
+/// The experts' course: levels square to world x and as wide as the map, some with a slab above, read by the scan along x alone as in training.
+struct Course {
+  /// up to x1 from the previous level's x1; a slab hangs from slabBottom to slabTop when slabTop > slabBottom
+  struct Level { double x1, top, slabBottom = 0.0, slabTop = 0.0; };
+  /// a NaN goal is set ahead of farX by the expert's goal distance when the course is entered
+  struct Obstacle { std::string task; double nearX, farX; Eigen::Vector2d goal{NAN, NAN}; };
+  double x0 = kX0, startX = 0.0, halfWidth = kY1;
+  std::vector<Level> levels;
+  std::vector<Obstacle> obstacles;
+
+  const Level& levelAt(double x) const {
+    for (const auto& l : levels)
+      if (x < l.x1) return l;
+    return levels.back();
+  }
+  double topAt(double x) const { return levelAt(x).top; }
+  double ceilingAt(double x) const {
+    const Level& l = levelAt(x);
+    return l.slabTop > l.slabBottom ? l.slabBottom : std::numeric_limits<double>::infinity();
+  }
+  double bottom() const {
+    double z = levels.front().top;
+    for (const auto& l : levels) z = std::min(z, l.top);
+    return z;
+  }
+};
+
+/// A step up, a gap, a step down and a slab too tall to jump, each with flat floor before and after, as one expert per obstacle meets them.
+/// The level is training's difficulty r, each obstacle sized by its task's course block in cfg.yaml (slab_length at the tester's middle draw).
+Course parkourCourse(double level) {
+  const double stepUp = level, gapWidth = 0.05 + 1.6 * level, stepDown = level, clearance = 1.3 - 0.7 * level, slabLength = 1.25;
+  /// 3 m after an obstacle leaves 2 m from the goal 1 m past it to the next edge, inside the experts' spawn distances; the slab sits farther so the jumpdown expert's scan never meets a ceiling it was not trained with
+  const double runUp = 2.0, landing = 3.0, beforeSlab = 4.5, pitDepth = 1.5, slabTop = 3.0, after = 4.0;
+  Course c;
+  double x = c.startX + runUp, z = 0.0;
+  c.levels.push_back({x, z});
+  c.obstacles.push_back({"jumpup", x, x});
+  z += stepUp;
+  x += landing;
+  c.levels.push_back({x, z});
+  c.obstacles.push_back({"gap", x, x + gapWidth});
+  c.levels.push_back({x + gapWidth, z - pitDepth});
+  x += gapWidth + landing;
+  c.levels.push_back({x, z});
+  c.obstacles.push_back({"jumpdown", x, x});
+  z -= stepDown;
+  x += beforeSlab;
+  c.levels.push_back({x, z});
+  c.obstacles.push_back({"crawl", x, x + slabLength});
+  c.levels.push_back({x + slabLength, z, z + clearance, z + slabTop});
+  c.levels.push_back({x + slabLength + after, z});
+  return c;
+}
+
 struct Mlp {
   std::vector<Eigen::MatrixXd> W;
   std::vector<Eigen::VectorXd> b;
@@ -142,11 +208,22 @@ struct Mlp {
 
 /// One exported checkpoint: normalization, actor and the optional estimator, read from policy.txt.
 struct Policy {
-  std::string name, label;
+  std::string name, label, checkpoint;
   double simDt = 0.0025, conDt = 0.01;
   int obDim = 0, scanType = 0, scanN = 0, estDim = 0, estInputDim = 0;
   Eigen::VectorXd obMean, obStd, bound, estInMean, estInStd, estOutMean, estOutStd;
   Mlp actor, estimator;
+  /// version 2, an expert: the goal command inside the observation, EM-MOR actuators at their own effort, and its task's limits
+  int version = 1, estFrames = kEstLen, estStride = kEstStride;
+  std::string task;
+  double effort = 0.0, gearRatio = 0.0, torqueConstant = 0.0, terminalResistance = 0.0, busVoltage = 0.0;
+  double friction = 0.8, restitution = kDefaultRestitution, restitutionThreshold = 0.1;
+  double refHorizon = 1.0, yawGain = 1.0, maxYawRate = 1.0, arriveRadius = 0.2, arriveExitRadius = 0.35, goalAhead = 1.0, goalSpeed = 1.0;
+  bool lieBack = false;
+  double rollLimit = 0.0, uprightMin = 0.0;
+
+  bool expert() const { return version == 2; }
+  int estDepth() const { return 1 + (estFrames - 1) * estStride; }
 };
 
 Policy loadPolicy(const std::string& path) {
@@ -186,10 +263,10 @@ Policy loadPolicy(const std::string& path) {
   int version;
   expect("raiway_policy");
   in >> version;
-  RSFATAL_IF(version != 1, path << ": unknown policy file version " << version)
-  std::string checkpoint;
+  RSFATAL_IF(version != 1 && version != 2, path << ": unknown policy file version " << version)
+  p.version = version;
   expect("checkpoint");
-  in >> checkpoint;
+  in >> p.checkpoint;
   expect("simulation_dt");
   in >> p.simDt;
   expect("control_dt");
@@ -200,7 +277,23 @@ Policy loadPolicy(const std::string& path) {
   in >> p.scanType;
   expect("est_dim");
   in >> p.estDim;
-  p.scanN = (p.obDim - kObHead) / 2;
+  if (p.expert()) {
+    RSFATAL_IF(p.scanType != 4 || p.obDim != kObHead + 2 * kExpertScan + 2, path << ": an expert reads the two-layer scan (type 4) and its goal command")
+    expect("task");
+    in >> p.task;
+    expect("effort");
+    in >> p.effort;
+    expect("actuator");
+    in >> p.gearRatio >> p.torqueConstant >> p.terminalResistance >> p.busVoltage;
+    expect("material");
+    in >> p.friction >> p.restitution >> p.restitutionThreshold;
+    expect("goal");
+    in >> p.refHorizon >> p.yawGain >> p.maxYawRate >> p.arriveRadius >> p.arriveExitRadius >> p.goalAhead >> p.goalSpeed;
+    expect("lie_back");
+    in >> p.lieBack >> p.rollLimit >> p.uprightMin;
+  } else {
+    p.scanN = (p.obDim - kObHead) / 2;
+  }
   p.obMean = readVec("ob_mean", p.obDim);
   p.obStd = readVec("ob_std", p.obDim);
   expect("action_bound");
@@ -212,6 +305,11 @@ Policy loadPolicy(const std::string& path) {
   p.actor = readMlp();
   expect("estimator");
   in >> p.estInputDim;
+  if (p.estInputDim && p.expert()) {
+    expect("est_history");
+    in >> p.estFrames >> p.estStride;
+    RSFATAL_IF(p.estInputDim != p.estFrames * kObHead, path << ": an expert's estimator reads " << p.estFrames << " proprioceptive frames")
+  }
   if (p.estInputDim) {
     p.estInMean = readVec("est_in_mean", p.estInputDim);
     p.estInStd = readVec("est_in_std", p.estInputDim);
@@ -220,7 +318,8 @@ Policy loadPolicy(const std::string& path) {
     p.estOutStd = readVec("est_out_std", p.estDim);
   }
   RSFATAL_IF(!in, path << ": truncated")
-  RSFATAL_IF(p.actor.W.front().cols() != p.obDim + 2 + p.estDim, path << ": actor input width disagrees with ob_dim and est_dim")
+  /// an expert's command is the observation's tail; the others take it after the observation
+  RSFATAL_IF(p.actor.W.front().cols() != p.obDim + (p.expert() ? 0 : 2) + p.estDim, path << ": actor input width disagrees with ob_dim and est_dim")
   return p;
 }
 
@@ -246,12 +345,25 @@ std::vector<Policy> loadPolicies(const std::string& rsc) {
   return policies;
 }
 
+std::vector<Policy> loadExperts(const std::string& rsc) {
+  std::vector<Policy> experts;
+  for (const auto& task : kExpertTasks) {
+    Policy p = loadPolicy(rsc + "/experts/" + task + "/policy.txt");
+    RSFATAL_IF(p.task != task || !p.expert(), rsc << "/experts/" << task << " holds no " << task << " expert")
+    p.name = task;
+    p.label = task + " expert, " + p.checkpoint;
+    experts.push_back(std::move(p));
+  }
+  return experts;
+}
+
 /// The robot, its terrain and the controller the training environment runs: observation, policy, PD torques, resets.
+/// On a terrain the chosen policy follows the velocity command; on the parkour course the expert of the obstacle ahead follows a goal past it.
 class RaiwayDemo {
  public:
   /// lockWorld(true/false) brackets every change to the world's objects, for a server streaming it from another thread
   RaiwayDemo(const std::string& rsc, raisim::World& world, std::function<void(bool)> lockWorld = {})
-      : world_(world), lockWorld_(std::move(lockWorld)), policies_(loadPolicies(rsc)) {
+      : world_(world), lockWorld_(std::move(lockWorld)), policies_(loadPolicies(rsc)), experts_(loadExperts(rsc)) {
     setRestitution(kDefaultRestitution);
     /// the robot comes from raiway.rscene, so a server can send its meshes to a browser viewer
     robot_ = dynamic_cast<raisim::ArticulatedSystem*>(world_.getObject("/World/Raiway"));
@@ -262,6 +374,10 @@ class RaiwayDemo {
     gc_.setZero(gcDim_);
     gv_.setZero(gvDim_);
     genForce_.setZero(gvDim_);
+    urdfUpper_ = robot_->getActuationUpperLimits().e();
+    urdfLower_ = robot_->getActuationLowerLimits().e();
+    urdfVelocityLimits_ = robot_->getJointVelocityLimits();
+    sleeping_ = world_.isSleepingEnabled();
     for (const char* name : {"Segway_L_WHEEL", "Segway_R_WHEEL", "Segway_L_SHANK", "Segway_R_SHANK"})
       contactBodies_.push_back(robot_->getBodyIdx(name));
     footFrames_ = {robot_->getFrameIdxByName("L_WHEEL"), robot_->getFrameIdxByName("R_WHEEL")};
@@ -269,23 +385,33 @@ class RaiwayDemo {
     actionStd_ << 0.4, 0.4, 4.0, 0.4, 0.4, 4.0;
     kp_ << 50.0, 50.0, 0.0, 50.0, 50.0, 0.0;
     kd_ << 0.5, 0.5, 4.0, 0.5, 0.5, 4.0;
-    setPolicy(0);
+    activate(policies_[0]);
     setTerrain(1, 1.0);
   }
 
   const std::vector<Policy>& policies() const { return policies_; }
-  const Policy& policy() const { return policies_[policyIndex_]; }
+  const Policy& policy() const { return course_ ? experts_[expertIndex_] : policies_[policyIndex_]; }
+  bool onCourse() const { return course_.has_value(); }
+  const Course& course() const { return *course_; }
+  int obstacleIndex() const { return obstacle_; }
+  const Eigen::Vector2d& goal() const { return goal_; }
+  const Eigen::Vector3d& command() const { return command_; }
   /// no material pair is defined, so every contact takes the default material, as training's does with its randomization off
-  void setRestitution(double restitution) { world_.setDefaultMaterial(0.8, restitution, 0.1); }
+  void setRestitution(double restitution) { world_.setDefaultMaterial(friction_, restitution, restitutionThreshold_); restitution_ = restitution; }
+  double restitution() const { return restitution_; }
   raisim::ArticulatedSystem* robot() const { return robot_; }
   int substeps() const { return int(std::lround(policy().conDt / policy().simDt)); }
   const std::vector<Eigen::Vector3d>& scanPoints() const { return scanPoints_; }
   const Eigen::VectorXd& estimate() const { return estimate_; }
+  /// the last control step's normalized actor input and its bounded action, before the scaling to joint targets
+  const Eigen::VectorXd& actorInput() const { return actorInput_; }
+  const Eigen::VectorXd& action() const { return action_; }
   Eigen::Vector3d bodyLinVel() const { return baseRot_.transpose() * gv_.segment(0, 3); }
   Eigen::Vector3d bodyAngVel() const { return baseRot_.transpose() * gv_.segment(3, 3); }
   Eigen::VectorXd jointVelocity() const { return gv_.tail(kJoints); }
-  /// the last substep's PD torques as RaiSim applies them, clipped to the URDF effort limits
+  /// the last substep's torques as RaiSim applies them: clipped to the URDF effort limits, or for an expert to its actuators' region
   Eigen::VectorXd jointTorque() const {
+    if (policy().expert()) return robot_->getGeneralizedForce().e().tail(kJoints);
     return genForce_.tail(kJoints).cwiseMax(robot_->getActuationLowerLimits().e().tail(kJoints))
         .cwiseMin(robot_->getActuationUpperLimits().e().tail(kJoints));
   }
@@ -293,13 +419,25 @@ class RaiwayDemo {
   Eigen::VectorXd requestedJointTorque() const { return genForce_.tail(kJoints); }
   double torqueLimit() const { return robot_->getActuationUpperLimits().e().tail(kJoints).maxCoeff(); }
 
+  /// the wheel centres' midpoint, from which the experts' scan and goal are measured
+  Eigen::Vector3d axleMidpoint() const {
+    Eigen::Vector3d sum = Eigen::Vector3d::Zero();
+    for (int i = 0; i < 2; i++) {
+      raisim::Mat<3, 3> rot;
+      raisim::Vec<3> pos;
+      robot_->getBodyPose(contactBodies_[i], rot, pos);
+      sum += pos.e() + rot.e().col(1) * (i == 0 ? kTireOffset : -kTireOffset);
+    }
+    return 0.5 * sum;
+  }
+
+  /// the terrain's policy; on the course it applies once the course is left
   void setPolicy(int index) {
     policyIndex_ = std::clamp(index, 0, int(policies_.size()) - 1);
-    const Policy& p = policy();
-    world_.setTimeStep(p.simDt);
-    scan_.assign(2, std::vector<double>(p.scanN, 0.0));
-    scanPoints_.assign(2 * p.scanN, Eigen::Vector3d::Zero());
-    history_.setZero(kEstDepth, p.obDim);
+    if (course_) return;
+    lock();
+    activate(policy());
+    unlock();
     if (heightMap_) reset();
   }
 
@@ -307,8 +445,9 @@ class RaiwayDemo {
     terrainType_ = std::clamp(type, 0, int(kTerrainNames.size()) - 1);
     Terrain t = makeTerrain(terrainType_, level);
     lock();
-    for (auto* obj : terrainObjects_) world_.removeObject(obj);
-    terrainObjects_.clear();
+    clearScene();
+    const bool leavesCourse = course_.has_value();
+    course_.reset();
     const bool plated = !t.boxes.empty();
     const double xSize = (kNx - 1) * kGrid, ySize = (kNy - 1) * kGrid;
     heightMap_ = plated ? world_.addHeightMap(kNx, kNy, xSize, ySize, kX0 + xSize / 2, kY0 + ySize / 2, t.h, "default",
@@ -322,77 +461,158 @@ class RaiwayDemo {
       box->setAppearance("white");
       terrainObjects_.push_back(box);
     }
+    activate(policy());
     unlock();
+    world_.setSleepingEnabled(sleeping_);
+    if (leavesCourse) setMaterial(0.8, kDefaultRestitution, 0.1);
+    reset();
+  }
+
+  /// Boxes as training's course is built from, a slab over the crawl's floor; the robot starts before obstacle `first`.
+  void setCourse(Course course, int first = 0) {
+    for (auto& o : course.obstacles) {
+      RSFATAL_IF(std::find(kExpertTasks.begin(), kExpertTasks.end(), o.task) == kExpertTasks.end(), "no expert for a " << o.task << " obstacle")
+      if (std::isnan(o.goal[0])) o.goal = {o.farX + expert(o.task).goalAhead, 0.0};
+    }
+    lock();
+    clearScene();
+    heightMap_ = nullptr;
+    const double bottom = course.bottom(), width = 2.0 * course.halfWidth;
+    terrainObjects_.push_back(world_.addGround(bottom));
+    double x = course.x0;
+    for (const auto& l : course.levels) {
+      if (l.top > bottom + 1e-6) {
+        auto* box = world_.addBox(l.x1 - x, width, l.top - bottom, 1.0);
+        box->setPosition(0.5 * (x + l.x1), 0.0, 0.5 * (l.top + bottom));
+        box->setBodyType(raisim::BodyType::STATIC);
+        box->setAppearance(l.top > 1e-6 ? "0.62,0.48,0.32,1" : "0.6,0.6,0.6,1");
+        terrainObjects_.push_back(box);
+      }
+      if (l.slabTop > l.slabBottom) {
+        auto* slab = world_.addBox(l.x1 - x, width, l.slabTop - l.slabBottom, 1.0);
+        slab->setPosition(0.5 * (x + l.x1), 0.0, 0.5 * (l.slabBottom + l.slabTop));
+        slab->setBodyType(raisim::BodyType::STATIC);
+        slab->setAppearance("0.55,0.45,0.35,1");
+        terrainObjects_.push_back(slab);
+        slabs_.push_back(slab->getIndexInWorld());
+      }
+      x = l.x1;
+    }
+    course_ = std::move(course);
+    firstObstacle_ = std::clamp(first, 0, int(course_->obstacles.size()) - 1);
+    unlock();
+    /// raisim >= 2.17 sleeps quiet islands, which would freeze a robot standing at a goal; training turns it off
+    world_.setSleepingEnabled(false);
+    const Policy& e = experts_.front();
+    setMaterial(e.friction, e.restitution, e.restitutionThreshold);
     reset();
   }
 
   void reset() {
     lock();
     Eigen::VectorXd gc = Eigen::VectorXd::Zero(gcDim_), gv = Eigen::VectorXd::Zero(gvDim_);
-    gc.segment(2, 5) << heightMap_->getHeight(0.0, 0.0) + kBaseHeight, 1.0, 0.0, 0.0, 0.0;
+    if (course_) gc[0] = firstObstacle_ == 0 ? course_->startX : course_->obstacles[firstObstacle_ - 1].goal[0];
+    gc.segment(2, 5) << groundHeight(gc[0], 0.0) + kBaseHeight, 1.0, 0.0, 0.0, 0.0;
     gc.tail(kJoints) = nominalJoint_;
     robot_->setState(gc, gv);
     gc[2] += rimClearanceShift();
     robot_->setState(gc, gv);
     robot_->setGeneralizedForce(Eigen::VectorXd::Zero(gvDim_));
     unlock();
+    fallTime_ = finishTime_ = -1.0;
+    passed_ = 0;
+    if (course_) {
+      startObstacle(firstObstacle_);
+      return;
+    }
     posTarget_ = nominalJoint_;
     velTarget_.setZero();
     prevAction_ << gc[7], gc[8], 0.0, gc[10], gc[11], 0.0;
     prevprevAction_ = prevAction_;
     historyInit_ = false;
     estimate_.setZero(policy().estDim);
-    fallTime_ = -1.0;
     updateState();
   }
 
-  /// One control step: observe, run the policy and set the PD targets the next substeps track.
+  /// An expert takes over obstacle k from the robot's state now, as training's relay spawns do: its last actions are the joint state and its history starts afresh.
+  void startObstacle(int k) {
+    obstacle_ = k;
+    const auto& o = course_->obstacles[k];
+    expertIndex_ = int(std::find(kExpertTasks.begin(), kExpertTasks.end(), o.task) - kExpertTasks.begin());
+    lock();
+    activate(policy());
+    unlock();
+    goal_ = o.goal;
+    goalArrived_ = false;
+    robot_->getState(gc_, gv_);
+    const Eigen::VectorXd q = gc_.tail(kJoints), dq = gv_.tail(kJoints);
+    prevAction_ << q[0], q[1], dq[2], q[3], q[4], dq[5];
+    prevprevAction_ = prevAction_;
+    posTarget_ << q[0], q[1], 0.0, q[3], q[4], 0.0;
+    velTarget_ << 0.0, 0.0, dq[2], 0.0, 0.0, dq[5];
+    historyInit_ = false;
+    estimate_.setZero(policy().estDim);
+    updateState();
+  }
+
+  /// One control step: observe, run the policy and set the PD targets the next substeps track. An expert follows its goal and ignores vx and wz.
   void control(double vx, double wz) {
     const Policy& p = policy();
-    command_ << vx, 0.0, wz;
     updateState();
+    if (p.expert()) updateGoalCommand();
+    else command_ << vx, 0.0, wz;
     const Eigen::VectorXd ob = observe();
-    Eigen::VectorXd input(p.obDim + 2 + p.estDim);
-    input.head(p.obDim) = (ob - p.obMean).cwiseQuotient(p.obStd);
-    input.segment(p.obDim, 2) << vx, wz;
+    const int commandDim = p.expert() ? 0 : 2;
+    actorInput_.resize(p.obDim + commandDim + p.estDim);
+    actorInput_.head(p.obDim) = (ob - p.obMean).cwiseQuotient(p.obStd);
+    if (commandDim) actorInput_.segment(p.obDim, 2) << vx, wz;
     if (p.estDim) {
       Eigen::VectorXd estInput(p.estInputDim);
-      const int tail = p.obDim - kEstTailStart, frame = kEstHead + tail;
-      for (int k = 0; k < kEstLen; k++) {
-        estInput.segment(k * frame, kEstHead) = history_.row(k * kEstStride).head(kEstHead);
-        estInput.segment(k * frame + kEstHead, tail) = history_.row(k * kEstStride).tail(tail);
+      const int head = p.expert() ? kObHead : kEstHead, tail = p.expert() ? 0 : p.obDim - kEstTailStart, frame = head + tail;
+      for (int k = 0; k < p.estFrames; k++) {
+        estInput.segment(k * frame, head) = history_.row(k * p.estStride).head(head);
+        if (tail) estInput.segment(k * frame + head, tail) = history_.row(k * p.estStride).tail(tail);
       }
       const Eigen::VectorXd est = p.estimator((estInput - p.estInMean).cwiseQuotient(p.estInStd));
-      input.tail(p.estDim) = est;
+      actorInput_.tail(p.estDim) = est;
       estimate_ = est.cwiseProduct(p.estOutStd) + p.estOutMean;
     }
-    Eigen::VectorXd action = p.actor(input);
-    if (p.bound.size()) action = p.bound.cwiseProduct((action.cwiseQuotient(p.bound)).array().tanh().matrix());
-    const Eigen::VectorXd scaled = action.cwiseProduct(actionStd_) + nominalJoint_;
+    action_ = p.actor(actorInput_);
+    if (p.bound.size()) action_ = p.bound.cwiseProduct((action_.cwiseQuotient(p.bound)).array().tanh().matrix());
+    const Eigen::VectorXd scaled = action_.cwiseProduct(actionStd_) + nominalJoint_;
     posTarget_ << scaled[0], scaled[1], 0.0, scaled[3], scaled[4], 0.0;
     velTarget_ << 0.0, 0.0, scaled[2], 0.0, 0.0, scaled[5];
     prevprevAction_ = prevAction_;
     prevAction_ = scaled;
   }
 
+  /// An expert's PD torque goes to its actuators, which clip it to their operating region as training's do.
   void applyPd() {
     robot_->getState(gc_, gv_);
     genForce_.tail(kJoints) = kp_.cwiseProduct(posTarget_ - gc_.tail(kJoints)) + kd_.cwiseProduct(velTarget_ - gv_.tail(kJoints));
-    robot_->setGeneralizedForce(genForce_);
+    if (policy().expert()) {
+      robot_->setActuatorTorques(genForce_.tail(kJoints));
+      robot_->setGeneralizedForce(Eigen::VectorXd::Zero(gvDim_));
+    } else {
+      robot_->setGeneralizedForce(genForce_);
+    }
   }
 
-  /// After a control step: resets a robot that fell (held a moment so the fall is visible) or left the map.
+  /// After a control step: hands the course on to the next expert, and resets a robot that fell (held a moment so the fall is visible), left the map or finished the course.
   bool checkEpisode() {
     updateState();
     const double t = world_.getWorldTime();
     if (fallTime_ < 0.0 && fallen()) {
       fallTime_ = t;
-      std::cout << "fell at t " << t << " s, x " << gc_[0] << " m" << std::endl;
+      std::cout << "fell at t " << t << " s, x " << gc_[0] << " m: " << fallReason() << (course_ ? " (" + policy().task + " expert)" : "") << std::endl;
     }
-    const bool outside = gc_[0] < kX0 + 0.5 || gc_[0] > kX1 - 0.5 || std::abs(gc_[1]) > kY1 - 0.5;
-    if (outside || (fallTime_ >= 0.0 && t - fallTime_ >= kFallHoldTime)) {
+    if (course_ && fallTime_ < 0.0) passObstacles(t);
+    bool outside = gc_[0] < kX0 + 0.5 || gc_[0] > kX1 - 0.5 || std::abs(gc_[1]) > kY1 - 0.5;
+    if (course_) outside = gc_[0] < course_->x0 + 0.5 || gc_[0] > course_->levels.back().x1 - 0.5 || std::abs(gc_[1]) > course_->halfWidth - 0.5;
+    const bool finished = finishTime_ >= 0.0 && t - finishTime_ >= kCourseRestartTime;
+    if (outside || finished || (fallTime_ >= 0.0 && t - fallTime_ >= kFallHoldTime)) {
       lastResetWasFall_ = fallTime_ >= 0.0;
-      if (!lastResetWasFall_) std::cout << "left the map at t " << t << " s, x " << gc_[0] << " m, y " << gc_[1] << " m" << std::endl;
+      if (outside && !lastResetWasFall_) std::cout << "left the map at t " << t << " s, x " << gc_[0] << " m, y " << gc_[1] << " m" << std::endl;
       reset();
       return true;
     }
@@ -400,18 +620,133 @@ class RaiwayDemo {
   }
 
   bool lastResetWasFall() const { return lastResetWasFall_; }
+  /// obstacles passed since the last reset, counted from the first one the robot started before
+  int obstaclesPassed() const { return passed_; }
 
-  bool fallen() const {
+  /// On the course a wheel is the only body that may touch the floor, and a slab may be grazed, as in training; elsewhere shanks may touch too.
+  bool fallen() const { return !fallReason().empty(); }
+
+  /// what ended the run: a body's contact, or the tilt; empty while the robot stands
+  std::string fallReason() const {
     for (const auto& contact : robot_->getContacts()) {
-      const bool allowed = std::find(contactBodies_.begin(), contactBodies_.end(), contact.getlocalBodyIndex()) != contactBodies_.end();
-      if (!allowed || contact.isSelfCollision()) return true;
+      if (course_ && contact.skip()) continue;
+      const size_t body = contact.getlocalBodyIndex();
+      const auto allowedEnd = course_ ? contactBodies_.begin() + 2 : contactBodies_.end();
+      const bool allowed = std::find(contactBodies_.begin(), allowedEnd, body) != allowedEnd;
+      const bool slab = std::find(slabs_.begin(), slabs_.end(), contact.getPairObjectIndex()) != slabs_.end();
+      if (contact.isSelfCollision() || (!allowed && !(course_ && slab))) return robot_->getBodyNames()[body] + (contact.isSelfCollision() ? " self-collision" : " contact");
     }
-    return baseRot_(2, 2) < 0.5;
+    if (course_ && policy().lieBack) return std::abs(baseRot_(2, 1)) > std::sin(policy().rollLimit) ? "roll" : "";
+    return baseRot_(2, 2) < 0.5 ? "tilt" : "";
   }
 
  private:
   void lock() { if (lockWorld_) lockWorld_(true); }
   void unlock() { if (lockWorld_) lockWorld_(false); }
+
+  const Policy& expert(const std::string& task) const {
+    return experts_[std::find(kExpertTasks.begin(), kExpertTasks.end(), task) - kExpertTasks.begin()];
+  }
+
+  void setMaterial(double friction, double restitution, double threshold) {
+    friction_ = friction;
+    restitutionThreshold_ = threshold;
+    setRestitution(restitution);
+  }
+
+  void clearScene() {
+    for (auto* obj : terrainObjects_) world_.removeObject(obj);
+    terrainObjects_.clear();
+    slabs_.clear();
+  }
+
+  /// time step, buffers and actuators of the policy about to run; an expert drives EM-MOR actuators at its effort, the others the URDF's clip
+  void activate(const Policy& p) {
+    world_.setTimeStep(p.simDt);
+    scan_.assign(2, std::vector<double>(p.scanN, 0.0));
+    scanPoints_.assign(p.expert() ? 2 * kExpertScan : 2 * p.scanN, Eigen::Vector3d::Zero());
+    history_.setZero(p.estDepth(), p.obDim);
+    historyInit_ = false;
+    if (!p.expert()) {
+      robot_->setActuators({});
+      robot_->setActuationLimits(urdfUpper_, urdfLower_);
+      robot_->setJointVelocityLimits(urdfVelocityLimits_);
+      return;
+    }
+    Eigen::VectorXd upper = urdfUpper_, lower = urdfLower_;
+    upper.tail(kJoints).setConstant(p.effort);
+    lower.tail(kJoints).setConstant(-p.effort);
+    robot_->setActuationLimits(upper, lower);
+    /// Environment::makeActuators: FOC's line-to-line peak makes the DC-equivalent Kt 2/sqrt(3) times the phase-amplitude Kt
+    raisim::DcMotorParameters motor;
+    motor.torqueConstant = 2.0 / std::sqrt(3.0) * p.torqueConstant;
+    motor.velocityConstant = 1.0 / motor.torqueConstant;
+    motor.resistance = p.terminalResistance;
+    motor.busVoltage = p.busVoltage;
+    motor.peakTorque = p.effort / p.gearRatio;
+    std::vector<raisim::ActuatorDefinition> actuators;
+    const auto& joints = robot_->getMovableJointNames();
+    for (size_t i = 1; i < joints.size(); i++) {
+      raisim::ActuatorDefinition actuator;
+      actuator.joint = joints[i];
+      actuator.model = "ILM115x25";
+      actuator.gearRatio = p.gearRatio;
+      actuator.motor = motor;
+      actuators.push_back(actuator);
+    }
+    robot_->setActuators(actuators);
+    /// the region is where the motors' speed tops out, so the URDF's 25 rad/s limit would only clip it early
+    raisim::VecDyn unlimited = urdfVelocityLimits_;
+    unlimited.e().setConstant(std::numeric_limits<double>::infinity());
+    robot_->setJointVelocityLimits(unlimited);
+  }
+
+  double groundHeight(double x, double y) const { return course_ ? course_->topAt(x) : heightMap_->getContactHeight(x, y); }
+
+  /// raiway_parkour_e2e's goal law (SegwayController::updateCommand): speed toward the goal, slowing over the reference horizon to a stop inside the arrive radius, and a yaw rate that turns the nearer end of the body to it
+  void updateGoalCommand() {
+    const Policy& p = policy();
+    const Eigen::Vector2d local = goalInYawFrame();
+    const double dist = local.norm();
+    goalArrived_ = goalArrived_ ? dist <= p.arriveExitRadius : dist < p.arriveRadius;
+    if (goalArrived_) {
+      command_.setZero();
+      return;
+    }
+    const double speed = std::min(p.goalSpeed, dist / p.refHorizon);
+    double bearing = std::atan2(local[1], local[0]);
+    if (std::abs(bearing) > 0.5 * M_PI) bearing -= std::copysign(M_PI, bearing);
+    command_ << speed * local[0] / dist, 0.0, std::clamp(p.yawGain * bearing, -p.maxYawRate, p.maxYawRate);
+  }
+
+  /// the horizontal heading square to the body's lateral axis, which stays level when the base lies back past 90 degrees
+  Eigen::Vector2d yawHeading() const { return Eigen::Vector2d(baseRot_(1, 1), -baseRot_(0, 1)).normalized(); }
+
+  Eigen::Vector2d goalInYawFrame() const {
+    const Eigen::Vector2d heading = yawHeading(), toGoal = goal_ - axleMid_.head(2);
+    return {heading.dot(toGoal), heading[0] * toGoal[1] - heading[1] * toGoal[0]};
+  }
+
+  bool wheelsOnGround() const {
+    std::array<bool, 2> touching{false, false};
+    for (const auto& contact : robot_->getContacts())
+      for (int i = 0; i < 2; i++) touching[i] = touching[i] || (!contact.isSelfCollision() && contact.getlocalBodyIndex() == contactBodies_[i]);
+    return touching[0] && touching[1];
+  }
+
+  /// The expert hands over once its goal is reached with both wheels down and the robot standing (a lying-back expert must be upright again); the last goal finishes the course.
+  void passObstacles(double t) {
+    const Policy& p = policy();
+    const bool upright = !p.lieBack || baseRot_(2, 2) > p.uprightMin;
+    if (finishTime_ >= 0.0 || axleMid_[0] < goal_[0] - p.arriveRadius || !upright || !wheelsOnGround()) return;
+    passed_++;
+    std::cout << "passed the " << p.task << " obstacle at t " << t << " s, x " << axleMid_[0] << " m" << std::endl;
+    if (obstacle_ + 1 < int(course_->obstacles.size())) startObstacle(obstacle_ + 1);
+    else {
+      finishTime_ = t;
+      std::cout << "course finished at t " << t << " s" << std::endl;
+    }
+  }
 
   /// Walks the lower rim of both tires, as training does, so the robot starts resting on the terrain.
   double rimClearanceShift() const {
@@ -428,7 +763,7 @@ class RaiwayDemo {
           const double phi = phiDown + M_PI * (double(k) / 71 - 0.5);
           raisim::Vec<3> rimInBody{kWheelRadius * std::cos(phi), offset + side * kWheelHalfWidth, kWheelRadius * std::sin(phi)}, rimInWorld;
           robot_->getPosition(body, rimInBody, rimInWorld);
-          shift = std::max(shift, heightMap_->getContactHeight(rimInWorld[0], rimInWorld[1]) - rimInWorld[2]);
+          shift = std::max(shift, groundHeight(rimInWorld[0], rimInWorld[1]) - rimInWorld[2]);
         }
       }
     }
@@ -447,6 +782,7 @@ class RaiwayDemo {
     }
     controlX_ = Eigen::Vector3d(baseRot_(0, 0), baseRot_(1, 0), 0.0).normalized();
     controlY_ = Eigen::Vector3d::UnitZ().cross(controlX_);
+    axleMid_ = axleMidpoint();
   }
 
   Eigen::VectorXd observe() {
@@ -458,17 +794,39 @@ class RaiwayDemo {
     ob.segment(10, kJoints) = gv_.tail(kJoints);
     ob.segment(16, kJoints) = prevAction_;
     ob.segment(22, kJoints) = prevprevAction_;
-    heightScan();
-    for (int i = 0; i < 2; i++)
-      for (int j = 0; j < p.scanN; j++) ob[kObHead + i * p.scanN + j] = scan_[i][j];
+    if (p.expert()) {
+      voxelScan(ob);
+      ob.tail(2) << command_[0], command_[2];
+    } else {
+      heightScan();
+      for (int i = 0; i < 2; i++)
+        for (int j = 0; j < p.scanN; j++) ob[kObHead + i * p.scanN + j] = scan_[i][j];
+    }
     if (!historyInit_) {
       history_.rowwise() = ob.transpose();
       historyInit_ = true;
     } else {
-      for (int k = kEstDepth - 1; k > 0; k--) history_.row(k) = history_.row(k - 1);
+      for (int k = int(history_.rows()) - 1; k > 0; k--) history_.row(k) = history_.row(k - 1);
       history_.row(0) = ob.transpose();
     }
     return ob;
+  }
+
+  /// SegwayController::updateHeightScan without its noise: per point the floor below the axle midpoint, clipped to ±2 m, and the clearance to a ceiling above it, 2 m where open; the left side first, each side's outer line first.
+  void voxelScan(Eigen::VectorXd& ob) {
+    const Eigen::Vector2d heading = yawHeading(), left(-heading[1], heading[0]);
+    for (int side = 0; side < 2; side++)
+      for (size_t line = 0; line < kLineY.size(); line++)
+        for (int j = 0; j < kLinePoints; j++) {
+          const double ahead = -kLineBack + (kLineBack + kLineFront) * j / (kLinePoints - 1);
+          const Eigen::Vector2d at = axleMid_.head(2) + ahead * heading + (side == 0 ? 1.0 : -1.0) * kLineY[line] * left;
+          const double floor = course_->topAt(at[0]), clearance = std::min(course_->ceilingAt(at[0]) - floor, kScanClip);
+          const int cell = side * kLinePoints * int(kLineY.size()) + int(line) * kLinePoints + j;
+          ob[kObHead + cell] = std::clamp(axleMid_[2] - floor, -kScanClip, kScanClip);
+          ob[kObHead + kExpertScan + cell] = clearance;
+          scanPoints_[cell] = {at[0], at[1], floor};
+          scanPoints_[kExpertScan + cell] = {at[0], at[1], clearance < kScanClip ? floor + clearance : floor};
+        }
   }
 
   /// Terrain height under each tire's scan points, as body-z offsets from the tire center, clamped to ±2 m.
@@ -518,25 +876,33 @@ class RaiwayDemo {
 
   raisim::World& world_;
   std::function<void(bool)> lockWorld_;
-  std::vector<Policy> policies_;
-  int policyIndex_ = 0, terrainType_ = 1;
+  std::vector<Policy> policies_, experts_;
+  int policyIndex_ = 0, terrainType_ = 1, expertIndex_ = 0, obstacle_ = 0, firstObstacle_ = 0, passed_ = 0;
   raisim::ArticulatedSystem* robot_ = nullptr;
   raisim::HeightMap* heightMap_ = nullptr;
+  std::optional<Course> course_;
   std::vector<raisim::Object*> terrainObjects_;
+  std::vector<size_t> slabs_;
   int gcDim_ = 0, gvDim_ = 0;
   std::vector<size_t> contactBodies_;
   std::array<size_t, 2> footFrames_{};
-  Eigen::VectorXd gc_, gv_, genForce_;
+  Eigen::VectorXd gc_, gv_, genForce_, urdfUpper_, urdfLower_, actorInput_, action_;
+  raisim::VecDyn urdfVelocityLimits_;
+  bool sleeping_ = true;
   Eigen::Matrix<double, kJoints, 1> nominalJoint_, actionStd_, kp_, kd_, posTarget_, velTarget_, prevAction_, prevprevAction_;
   Eigen::Matrix3d baseRot_ = Eigen::Matrix3d::Identity();
   std::array<Eigen::Vector3d, 2> tireCenter_{};
   Eigen::Vector3d controlX_ = Eigen::Vector3d::UnitX(), controlY_ = Eigen::Vector3d::UnitY(), command_ = Eigen::Vector3d::Zero();
+  Eigen::Vector3d axleMid_ = Eigen::Vector3d::Zero();
+  Eigen::Vector2d goal_ = Eigen::Vector2d::Zero();
+  bool goalArrived_ = false;
   std::vector<std::vector<double>> scan_;
   std::vector<Eigen::Vector3d> scanPoints_;
   Eigen::MatrixXd history_;
   bool historyInit_ = false;
   Eigen::VectorXd estimate_;
-  double fallTime_ = -1.0;
+  double fallTime_ = -1.0, finishTime_ = -1.0;
+  double friction_ = 0.8, restitution_ = kDefaultRestitution, restitutionThreshold_ = 0.1;
   bool lastResetWasFall_ = false;
 };
 
