@@ -22,6 +22,8 @@ namespace {
 constexpr double kMaxStepPerFrame = 0.1;
 constexpr double kPlotSeconds = 5.0, kRegionSeconds = 2.0;
 constexpr float kPlotWidth = 190.0f, kPlotHeight = 44.0f, kRegionHeight = 100.0f;
+/// in CSS pixels, a browser's default text size
+constexpr float kFontSize = 16.0f;
 const std::array<std::pair<const char*, ImU32>, 3> kJointGroups{
     {{"hip", IM_COL32(70, 130, 245, 255)}, {"knee", IM_COL32(235, 95, 65, 255)}, {"wheel", IM_COL32(60, 190, 110, 255)}}};
 
@@ -227,6 +229,17 @@ void drawPolicyNote(const Policy& p) {
   ImGui::GetForegroundDrawList()->AddText(ImGui::GetFont(), size, at, IM_COL32(25, 25, 30, 140), text.c_str());
 }
 
+/// rasterizes the font at the framebuffer's pixels per point, so the text stays sharp on HiDPI screens and when zoomed
+void loadFont(const std::string& file, float pixelRatio) {
+  ImGuiIO& io = ImGui::GetIO();
+  const bool uploaded = io.Fonts->TexID != ImTextureID(0);
+  ImGui_ImplOpenGL3_DestroyFontsTexture();
+  io.Fonts->Clear();
+  RSFATAL_IF(!io.Fonts->AddFontFromFileTTF(file.c_str(), kFontSize * pixelRatio), "cannot load the font " << file)
+  io.FontGlobalScale = 1.0f / pixelRatio;
+  if (uploaded) ImGui_ImplOpenGL3_CreateFontsTexture();
+}
+
 }  // namespace
 
 int main() {
@@ -237,6 +250,8 @@ int main() {
   ExampleApp app;
   if (!app.init("Raiway on RaiSim", 1280, 720)) return 1;
   ImGui::GetIO().IniFilename = nullptr;
+  const std::string fontFile = rsc + "/fonts/Roboto-Medium.ttf";
+  float fontPixelRatio = 0.0f;
   {
     /// the renderer owns an empty world and sees the simulation only through copied snapshots
     raisin::PhysicsSnapshotCapture snapshots;
@@ -266,6 +281,8 @@ int main() {
       const double elapsed = std::chrono::duration<double>(now - last).count();
       owed += std::min(kMaxStepPerFrame, elapsed);
       last = now;
+      const float pixelRatio = ImGui::GetIO().DisplayFramebufferScale.x;
+      if (pixelRatio != fontPixelRatio) loadFont(fontFile, fontPixelRatio = pixelRatio);
       app.beginFrame();
       const auto viewport = app.beginViewport();
 
