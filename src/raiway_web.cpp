@@ -26,8 +26,8 @@ namespace {
 constexpr double kMaxStepPerFrame = 0.1;
 constexpr double kPlotSeconds = 5.0, kRegionSeconds = 2.0;
 constexpr float kPlotWidth = 190.0f, kPlotHeight = 44.0f, kRegionHeight = 100.0f;
-/// in CSS pixels, a browser's default text size
-constexpr float kFontSize = 16.0f;
+/// in CSS pixels
+constexpr float kFontSize = 20.0f;
 const std::array<std::pair<const char*, ImU32>, 3> kJointGroups{
     {{"hip", IM_COL32(70, 130, 245, 255)}, {"knee", IM_COL32(235, 95, 65, 255)}, {"wheel", IM_COL32(60, 190, 110, 255)}}};
 
