@@ -34,10 +34,9 @@ constexpr double kDefaultRestitution = 0.5;
 const std::vector<std::string> kTerrainNames{"flat", "stairs", "steps", "holes", "hurdles"};
 /// raiway_parkour_crawl's experts, one per obstacle kind, read from rsc/raiway/experts/<task>/policy.txt
 const std::vector<std::string> kExpertTasks{"jumpup", "gap", "jumpdown", "crawl"};
-/// the experts' scan (SegwayController.hpp): 4 lines x 53 points from 1 m behind to 3 m ahead of the axle midpoint, in its yaw frame
+/// the experts' scan (SegwayController.hpp): 4 lines x 53 points from 1 m behind to 3 m ahead of the base, along its yaw heading
 constexpr int kLinePoints = 53, kScanLines = 4, kExpertScan = kLinePoints * kScanLines;
 constexpr double kLineBack = 1.0, kLineFront = 3.0, kScanClip = 2.0;
-constexpr std::array<double, 2> kLineY{0.3, 0.1};
 /// a finished course restarts after this
 constexpr double kCourseRestartTime = 2.0;
 /// the course's default training difficulty r: a 0.4 m step up, a 0.69 m gap, a 0.4 m step down, a slab 1.02 m up
@@ -382,6 +381,9 @@ class RaiwayDemo {
       contactBodies_.push_back(robot_->getBodyIdx(name));
     footFrames_ = {robot_->getFrameIdxByName("L_WHEEL"), robot_->getFrameIdxByName("R_WHEEL")};
     nominalJoint_ << 0.8, -1.6, 0.0, 0.8, -1.6, 0.0;
+    const double track = nominalTireTrack();
+    RSFATAL_IF(!(track > 0.0), "the URDF's nominal tire track must be positive, got " << track)
+    lineY_ = {0.5 * track, track / 6.0};
     actionStd_ << 0.4, 0.4, 4.0, 0.4, 0.4, 4.0;
     kp_ << 50.0, 50.0, 0.0, 50.0, 50.0, 0.0;
     kd_ << 0.5, 0.5, 4.0, 0.5, 0.5, 4.0;
@@ -419,17 +421,11 @@ class RaiwayDemo {
   Eigen::VectorXd requestedJointTorque() const { return genForce_.tail(kJoints); }
   double torqueLimit() const { return robot_->getActuationUpperLimits().e().tail(kJoints).maxCoeff(); }
 
-  /// the wheel centres' midpoint, from which the experts' scan and goal are measured
-  Eigen::Vector3d axleMidpoint() const {
-    Eigen::Vector3d sum = Eigen::Vector3d::Zero();
-    for (int i = 0; i < 2; i++) {
-      raisim::Mat<3, 3> rot;
-      raisim::Vec<3> pos;
-      robot_->getBodyPose(contactBodies_[i], rot, pos);
-      sum += pos.e() + rot.e().col(1) * (i == 0 ? kTireOffset : -kTireOffset);
-    }
-    return 0.5 * sum;
-  }
+  /// the wheel centres' midpoint, from which the experts' goal and progress are measured
+  Eigen::Vector3d axleMidpoint() const { return 0.5 * (wheelCenter(0) + wheelCenter(1)); }
+
+  /// the experts' scan lines per side, outer first: under the nominal tire centre, then a third of the way in
+  const std::array<double, 2>& scanLineY() const { return lineY_; }
 
   /// the terrain's policy; on the course it applies once the course is left
   void setPolicy(int index) {
@@ -641,6 +637,24 @@ class RaiwayDemo {
   }
 
  private:
+  Eigen::Vector3d wheelCenter(int i) const {
+    raisim::Mat<3, 3> rot;
+    raisim::Vec<3> pos;
+    robot_->getBodyPose(contactBodies_[i], rot, pos);
+    return pos.e() + rot.e().col(1) * (i == 0 ? kTireOffset : -kTireOffset);
+  }
+
+  /// Environment::nominalTireTrack: the tire centres' lateral distance in the URDF's standing pose
+  double nominalTireTrack() {
+    Eigen::VectorXd gc = Eigen::VectorXd::Zero(gcDim_);
+    gc[3] = 1.0;
+    gc.tail(kJoints) = nominalJoint_;
+    lock();
+    robot_->setState(gc, Eigen::VectorXd::Zero(gvDim_));
+    unlock();
+    return wheelCenter(0)[1] - wheelCenter(1)[1];
+  }
+
   void lock() { if (lockWorld_) lockWorld_(true); }
   void unlock() { if (lockWorld_) lockWorld_(false); }
 
@@ -812,17 +826,17 @@ class RaiwayDemo {
     return ob;
   }
 
-  /// SegwayController::updateHeightScan without its noise: per point the floor below the axle midpoint, clipped to ±2 m, and the clearance to a ceiling above it, 2 m where open; the left side first, each side's outer line first.
+  /// SegwayController::updateHeightScan without its noise: per point the base height over the floor along gravity, clipped to ±2 m, and the clearance to a ceiling above it, 2 m where open; the left side first, each side's outer line first.
   void voxelScan(Eigen::VectorXd& ob) {
     const Eigen::Vector2d heading = yawHeading(), left(-heading[1], heading[0]);
     for (int side = 0; side < 2; side++)
-      for (size_t line = 0; line < kLineY.size(); line++)
+      for (size_t line = 0; line < lineY_.size(); line++)
         for (int j = 0; j < kLinePoints; j++) {
           const double ahead = -kLineBack + (kLineBack + kLineFront) * j / (kLinePoints - 1);
-          const Eigen::Vector2d at = axleMid_.head(2) + ahead * heading + (side == 0 ? 1.0 : -1.0) * kLineY[line] * left;
+          const Eigen::Vector2d at = gc_.head(2) + ahead * heading + (side == 0 ? 1.0 : -1.0) * lineY_[line] * left;
           const double floor = course_->topAt(at[0]), clearance = std::min(course_->ceilingAt(at[0]) - floor, kScanClip);
-          const int cell = side * kLinePoints * int(kLineY.size()) + int(line) * kLinePoints + j;
-          ob[kObHead + cell] = std::clamp(axleMid_[2] - floor, -kScanClip, kScanClip);
+          const int cell = side * kLinePoints * int(lineY_.size()) + int(line) * kLinePoints + j;
+          ob[kObHead + cell] = std::clamp(gc_[2] - floor, -kScanClip, kScanClip);
           ob[kObHead + kExpertScan + cell] = clearance;
           scanPoints_[cell] = {at[0], at[1], floor};
           scanPoints_[kExpertScan + cell] = {at[0], at[1], clearance < kScanClip ? floor + clearance : floor};
@@ -886,6 +900,7 @@ class RaiwayDemo {
   int gcDim_ = 0, gvDim_ = 0;
   std::vector<size_t> contactBodies_;
   std::array<size_t, 2> footFrames_{};
+  std::array<double, 2> lineY_{};
   Eigen::VectorXd gc_, gv_, genForce_, urdfUpper_, urdfLower_, actorInput_, action_;
   raisim::VecDyn urdfVelocityLimits_;
   bool sleeping_ = true;

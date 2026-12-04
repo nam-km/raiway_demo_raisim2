@@ -34,9 +34,11 @@ is training's difficulty r for all four (step r m, gap 0.05 + 1.6 r m, slab 1.3 
 follows training's goal command toward a goal 1 m past its obstacle. Its velocity (at most 1 m/s) slows inside 1 m of
 the goal, and its yaw rate turns toward it. At the goal, with both wheels down and upright again, the next expert takes
 over from the robot's state. That is the same relay start training spawns from. The experts read training's two-layer
-voxel scan without its noise: per point, the floor below the axle midpoint and the clearance up to a ceiling. They drive
-EM-MOR actuators at the 78 N·m effort and 56 V bus they trained with, on 0.65 restitution. Contact with anything other
-than a wheel ends a run, except that a body may graze the slab.
+voxel scan without its noise: four lines along the yaw heading through the base, under the nominal tire centres and a
+third of the way in (±0.298 m and ±0.099 m, from the URDF's standing pose), and per point the base height over the floor
+along gravity and the clearance up to a ceiling. They drive EM-MOR actuators at the 78 N·m effort and 56 V bus they
+trained with, on 0.65 restitution. Contact with anything other than a wheel ends a run, except that a body may graze the
+slab.
 
 ```bash
 ./build/raiway_demo --headless course 20 [first obstacle 0-3] [level]   # prints each handover, fall and finish
@@ -90,8 +92,8 @@ It adds `policies/<name>/policy.txt` and its line in `policies.txt`, and writes 
 Rebuild the page (or push) after an export.
 
 The course's experts live in `experts/<task>/policy.txt` (format 2: the goal command inside the observation, the
-estimator over six proprioceptive frames, effort, actuator, material, goal law and lie-back limits). Re-export one with
-the training conda env's python:
+estimator over six proprioceptive frames unless the actor was trained with `--no_est`, effort, actuator, material,
+goal law and lie-back limits). Re-export one with the training conda env's python:
 
 ```bash
 python tools/export_expert.py -w <RUN>/full_N.pt                         # a run of raiway_parkour_crawl (has git_info.txt)
@@ -100,9 +102,11 @@ python tools/export_expert.py -w <WARM>/full_N.pt --env_cfg <cfg.yaml>   # a che
 
 The task comes from the run's cfg. `--env_cfg` names the training `cfg.yaml` (tasks block folded for the task) that
 gives the time steps, actuator, materials and goal law. Then `tools/parity.sh <training repo> <data dir> [env cfg]
-[python]` rolls each exported expert out in the training env through its python module, with every randomization and
-neighbouring level off. It replays the states through the demo's controller and fails if the normalized observation,
-estimate or action differ by more than 1e-3. It also prints how far the demo's own physics drifts from training's.
+[python]` (the data dir holds the runs named on each file's `checkpoint` line; the current experts' are in
+`raisimGymForSegway/data/raiway_parkour_crawl/archive_with_est`) rolls each exported expert out in the training env
+through its python module, with every randomization and neighbouring level off. It replays the states through the
+demo's controller and fails if the normalized observation, estimate (with an estimator) or action differ by more than
+1e-3. It also prints how far the demo's own physics drifts from training's.
 
 ## Code
 

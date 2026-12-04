@@ -91,14 +91,17 @@ int main(int argc, char* argv[]) {
     mine << demo.actorInput(), demo.action();
     const Eigen::VectorXd diff = (mine - d.rows[k].tail(obDim + estDim + 6)).cwiseAbs();
     for (size_t b = 0; b < blocks.size(); b++) {
+      if (blocks[b].second.second == 0) continue;
       Eigen::Index at;
       const double m = diff.segment(blocks[b].second.first, blocks[b].second.second).maxCoeff(&at);
       if (m > worst[b]) { worst[b] = m; worstStep[b] = int(k); worstIndex[b] = int(at); }
     }
   }
   bool pass = true;
-  std::cout << d.task << " (" << p.label << ", " << d.rows.size() << " steps), max |demo - training| of the normalized actor input and the action:" << std::endl;
+  std::cout << d.task << " (" << p.label << ", " << d.rows.size() << " steps, " << (estDim ? "with" : "no") << " estimator, scan lines at ±"
+            << demo.scanLineY()[0] << " and ±" << demo.scanLineY()[1] << " m), max |demo - training| of the normalized actor input and the action:" << std::endl;
   for (size_t b = 0; b < blocks.size(); b++) {
+    if (blocks[b].second.second == 0) continue;
     pass = pass && worst[b] <= tolerance;
     std::cout << "  " << blocks[b].first << ": " << worst[b] << " (step " << worstStep[b] << ", entry " << worstIndex[b] << ")" << std::endl;
   }

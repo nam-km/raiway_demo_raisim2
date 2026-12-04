@@ -4,7 +4,8 @@
 
 Every randomization is off, as in the demo, and no neighbouring level is drawn, so the course is the test obstacle alone.
 Each control step writes the state the observation was taken in (gc, gv), the normalized observation, the estimator's
-output and the action; build/raiway_parity replays the states through the demo's controller and compares.
+output (none for an actor trained with --no_est) and the action; build/raiway_parity replays the states through the
+demo's controller and compares.
 """
 import argparse
 import math
@@ -52,12 +53,15 @@ for key in ecfg["randomization"]:
 env = VecEnv(RaisimGymForSegway(train + "/rsc", dump(ecfg, Dumper=RoundTripDumper)), ecfg)
 arch = run_cfg["architecture"]
 checkpoint = torch.load(args.weight, map_location="cpu", weights_only=False)
-actor = ppo_module.MLP_ActorEst(env.num_obs, arch["mlp_shape"], env.num_acts, env.num_est, "cpu", arch["action_bound"], 0)
+est_dim = ppo_module.actor_est_dim(checkpoint["actor_architecture_state_dict"], env.num_obs, 0, env.num_est)
+actor = ppo_module.MLP_ActorEst(env.num_obs, arch["mlp_shape"], env.num_acts, est_dim, "cpu", arch["action_bound"], 0)
 actor.load_state_dict(checkpoint["actor_architecture_state_dict"])
-estimator = ppo_module.MLP_Estimator(env.num_est_input, arch["est_mlp_shape"], env.num_est, "cpu")
-estimator.load_state_dict(checkpoint["estimator_architecture_state_dict"])
+if est_dim:
+    estimator = ppo_module.MLP_Estimator(env.num_est_input, arch["est_mlp_shape"], est_dim, "cpu")
+    estimator.load_state_dict(checkpoint["estimator_architecture_state_dict"])
 env.load_scaling(run_dir, iteration)
-env.load_est_scaling(run_dir, iteration)
+if est_dim:
+    env.load_est_scaling(run_dir, iteration)
 
 if args.pitch is not None:
     # a relay snapshot [gc, gv, wheel clearance, 1], placed by the env on its floor; a drawn speed (< 0) lets the tester reuse it
@@ -69,7 +73,8 @@ if args.pitch is not None:
     ecfg["spawn"]["reuse_prob"] = 1.0
     env = VecEnv(RaisimGymForSegway(train + "/rsc", dump(ecfg, Dumper=RoundTripDumper)), ecfg)
     env.load_scaling(run_dir, iteration)
-    env.load_est_scaling(run_dir, iteration)
+    if est_dim:
+        env.load_est_scaling(run_dir, iteration)
     env.add_relay_snapshots(snapshot[None])
     args.speed = -1.0
 env.set_test_course(0, args.difficulty, args.distance, args.speed)
@@ -85,7 +90,7 @@ for _ in range(math.floor(args.seconds / ecfg["control_dt"])):
     env.get_state(gc, gv)
     obs = env.observe(False).copy()
     with torch.no_grad():
-        est = estimator.forward(torch.from_numpy(env.get_est_input()).unsqueeze(0))
+        est = estimator.forward(torch.from_numpy(env.get_est_input()).unsqueeze(0)) if est_dim else torch.zeros(1, 1, 0)
         action = actor.forward(torch.cat((torch.from_numpy(obs).unsqueeze(0), est), dim=2)).squeeze(0).numpy()
     steps.append(np.concatenate([gc, gv, obs[0], est.squeeze(0)[0].numpy(), action[0]]).astype(np.float64))
     _, done = env.step_no_reset(action)

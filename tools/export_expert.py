@@ -2,9 +2,10 @@
 
     python tools/export_expert.py -w <RUN>/full_N.pt [--env_cfg <cfg.yaml>]
 
-The run's cfg.yaml gives the task and the architecture. The environment block (time steps, actuator, materials, goal
-law, lie-back limits, voxel size) comes from the same cfg, or from --env_cfg for a checkpoint whose own cfg predates
-the env it now runs in (the expanded warm starts): a training cfg.yaml with a tasks block is folded for the task.
+The run's cfg.yaml gives the task and the architecture; an actor trained with --no_est is exported without the
+estimator. The environment block (time steps, actuator, materials, goal law, lie-back limits, voxel size) comes from the
+same cfg, or from --env_cfg for a checkpoint whose own cfg predates the env it now runs in (the expanded warm starts):
+a training cfg.yaml with a tasks block is folded for the task.
 Needs numpy, torch and ruamel.yaml (the training conda env).
 """
 import argparse
@@ -120,14 +121,16 @@ def main():
 
     ckpt = torch.load(args.weight, map_location="cpu", weights_only=False)
     actor = linears(ckpt["actor_architecture_state_dict"], "MLP.architecture.")
-    if actor[0][0].shape[1] != ob_dim + EST_OUT:
-        raise SystemExit("the actor reads %d inputs, not %d obs + %d estimates" % (actor[0][0].shape[1], ob_dim, EST_OUT))
-    estimator = linears(ckpt["estimator_architecture_state_dict"], "MLP.architecture.")
+    est_dim = actor[0][0].shape[1] - ob_dim
+    if est_dim not in (0, EST_OUT):
+        raise SystemExit("the actor reads %d inputs, neither %d obs nor them + %d estimates" % (actor[0][0].shape[1], ob_dim, EST_OUT))
     est_frames, est_stride = 6, 2
-    if estimator[0][0].shape[1] != est_frames * PROPRIO:
-        raise SystemExit("the estimator reads %d inputs, not %d frames of %d" % (estimator[0][0].shape[1], est_frames, PROPRIO))
-    est_truth_mean = np.loadtxt(os.path.join(run_dir, "est_truth_mean%s.csv" % it))
-    est_truth_var = np.loadtxt(os.path.join(run_dir, "est_truth_var%s.csv" % it))
+    if est_dim:
+        estimator = linears(ckpt["estimator_architecture_state_dict"], "MLP.architecture.")
+        if estimator[0][0].shape[1] != est_frames * PROPRIO:
+            raise SystemExit("the estimator reads %d inputs, not %d frames of %d" % (estimator[0][0].shape[1], est_frames, PROPRIO))
+        est_truth_mean = np.loadtxt(os.path.join(run_dir, "est_truth_mean%s.csv" % it))
+        est_truth_var = np.loadtxt(os.path.join(run_dir, "est_truth_var%s.csv" % it))
 
     # the demo's raiway.urdf carries the older policies' 90 Nm effort; the experts' differs only there and loadPolicy sets it
     urdf = fill_template(training_urdf(run_dir, args.env_cfg, env["urdf"])).replace('filename="raiway_', 'filename="meshes/raiway_')
@@ -147,7 +150,7 @@ def main():
         out.write("raiway_policy 2\n")
         out.write("checkpoint %s/%s\n" % (os.path.basename(run_dir), fname))
         out.write("simulation_dt %s\ncontrol_dt %s\n" % (env["simulation_dt"], env["control_dt"]))
-        out.write("ob_dim %d\nscan_type 4\nest_dim %d\n" % (ob_dim, EST_OUT))
+        out.write("ob_dim %d\nscan_type 4\nest_dim %d\n" % (ob_dim, est_dim))
         out.write("task %s\n" % task)
         out.write("effort %s\n" % effort)
         out.write("actuator %s %s %s %s\n" % (act["gear_ratio"], act["torque_constant"], act["terminal_resistance"], act["bus_voltage_min"]))
@@ -160,12 +163,15 @@ def main():
         out.write("action_bound %d %s\n" % (bound.size, fmt(bound)))
         out.write("actor\n")
         write_mlp(out, actor)
-        idx = np.tile(np.arange(PROPRIO), est_frames)
-        out.write("estimator %d\nest_history %d %d\n" % (idx.size, est_frames, est_stride))
-        out.write("est_in_mean %s\nest_in_std %s\n" % (fmt(mean[idx]), fmt(std[idx])))
-        write_mlp(out, estimator)
-        out.write("est_out_mean %s\nest_out_std %s\n" % (fmt(est_truth_mean), fmt(np.sqrt(est_truth_var + 1e-8))))
-    print("exported %s %s (%s) to %s" % (task, fname, os.path.basename(run_dir), policy_dir))
+        if not est_dim:
+            out.write("estimator 0\n")
+        else:
+            idx = np.tile(np.arange(PROPRIO), est_frames)
+            out.write("estimator %d\nest_history %d %d\n" % (idx.size, est_frames, est_stride))
+            out.write("est_in_mean %s\nest_in_std %s\n" % (fmt(mean[idx]), fmt(std[idx])))
+            write_mlp(out, estimator)
+            out.write("est_out_mean %s\nest_out_std %s\n" % (fmt(est_truth_mean), fmt(np.sqrt(est_truth_var + 1e-8))))
+    print("exported %s %s (%s, %s) to %s" % (task, fname, os.path.basename(run_dir), "with the estimator" if est_dim else "no estimator", policy_dir))
 
 
 if __name__ == "__main__":
