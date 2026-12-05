@@ -12,6 +12,9 @@
 
 #include "raiway_core.hpp"
 #include "rayrai/PhysicsSnapshot.hpp"
+#if defined(__EMSCRIPTEN__)
+#include <emscripten.h>
+#endif
 #include "rayrai/example_common.hpp"
 
 using namespace raiway;
@@ -218,6 +221,10 @@ void drawPanel(Controls& c, const RaiwayDemo& demo, const Readout& r, const Join
     }
   }
   ImGui::TextDisabled("Hold arrows or W/A/S/D to drive, R resets.\nDrag to orbit the camera, wheel to zoom.");
+#if defined(__EMSCRIPTEN__)
+  /// the voxel_expert branch is published under this page's address
+  if (ImGui::Button("Parkour experts page")) emscripten_run_script("window.location.href = './voxel_expert/'");
+#endif
   ImGui::End();
 }
 
