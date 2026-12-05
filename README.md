@@ -20,12 +20,11 @@ the sliders; R resets. A fall (a contact other than wheels and shanks, or tilt p
 leaving the map at once. Orange spheres are the actor's height scan, hidden until the page's *Height scan* box is ticked; the page's
 bottom-left corner names the running policy. The page also shows the command, the measured body velocity, the
 real-time factor and, like the MuJoCo demo, hip, knee and wheel velocity and torque over the last 5 s. Over the last
-2 s it plots the requested PD torque against the actuator limit the running policy trained with, in red where the
-request lies outside it. #25 trained with the motor operating region (EM-MOR) of a TQ RoboDrive ILM 115x25 (star-serial:
-0.281 N·m/A, 0.14 Ω, 12.7 N·m peak) behind a 7.15:1 reducer, 91 N·m at the joint, on a bus drawn from 62–66 V (62 V
-in test mode), with no joint speed limit; #13 and #17 trained with the URDF's 90 N·m clip and 25 rad/s speed limit
-alone. The region is drawn only: the simulation applies the 90 N·m clip and 25 rad/s limit to every policy, so the
-applied torque never leaves the clip and only the request shows what the trained actuators could not give.
+2 s it plots the requested PD torque against the motor operating region (EM-MOR) of Raiway's actuators, in red where
+the request lies outside it: a TQ RoboDrive ILM 115x25 (star-serial: 0.281 N·m/A, 0.14 Ω, 12.7 N·m peak) behind a
+7.15:1 reducer on the 57–65 V bus of a 16s pack. Its peak, 91 N·m, and its no-load speed at 57.6 V, 25 rad/s, are the
+URDF's limits. The region is drawn only; the simulation keeps the URDF's 90 N·m clip, as in training, so the applied
+torque never leaves it and only the request shows what the motors could not give.
 
 ## Browser page
 

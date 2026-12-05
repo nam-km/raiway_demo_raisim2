@@ -9,7 +9,6 @@
 #include <fstream>
 #include <functional>
 #include <iostream>
-#include <limits>
 #include <random>
 #include <string>
 #include <vector>
@@ -141,37 +140,6 @@ struct Mlp {
   }
 };
 
-/// The actuators a policy trained with, at a joint: an EM-MOR on the bus band from busLow, training's test mode, to busHigh, or else the effort clip within the joints' speed limit.
-struct Motor {
-  bool emMor = false;
-  double torqueConstant = 0.0, terminalResistance = 0.0, peakTorque = 0.0, gearRatio = 1.0, busLow = 0.0, busHigh = 0.0;
-  double speedLimit = std::numeric_limits<double>::infinity();
-  /// field-oriented control reaches a line-to-line peak of the bus voltage, sqrt(3) x the (2/3) kt phase back-EMF
-  double speedPerVolt() const { return 1.0 / (std::sqrt(3.0) * 2.0 / 3.0 * torqueConstant); }
-  /// the line-to-line drop of the phase current over half the terminal resistance, per motor N·m
-  double voltsPerTorque() const { return std::sqrt(3.0) * 0.5 * terminalResistance / torqueConstant; }
-  double peakJointTorque() const { return peakTorque * gearRatio; }
-  /// the EM-MOR at a joint: the bus voltage band of the motor equation cut by the peak torque
-  bool inside(double jointSpeed, double jointTorque, double bus) const {
-    const double torque = jointTorque / gearRatio;
-    if (!emMor) return std::abs(torque) <= 1.01 * peakTorque;
-    const double volts = jointSpeed * gearRatio / speedPerVolt() + torque * voltsPerTorque();
-    return std::abs(torque) <= 1.01 * peakTorque && std::abs(volts) <= 1.01 * bus;
-  }
-  /// corners of the region in the joint's speed-torque plane
-  std::array<std::pair<double, double>, 4> corners(double bus) const {
-    const double k = speedPerVolt() / gearRatio, margin = peakTorque * voltsPerTorque(), t = peakJointTorque();
-    return {{{k * (-bus - margin), t}, {k * (bus - margin), t}, {k * (bus + margin), -t}, {k * (-bus + margin), -t}}};
-  }
-};
-
-/// from data/perceptive_mixed_1/<run>/cfg.yaml: #25's actuator block (ILM 115x25 star-serial x 7.15, no speed limit), the older runs' none, which kept the URDF's 90 N·m and 25 rad/s
-Motor trainedMotor(const std::string& run) {
-  if (run == "2026-11-13-13-56-19-5444-MLP") return {true, 0.281, 0.14, 12.7, 7.15, 62.0, 66.0};
-  RSFATAL_IF(run != "2026-09-25-10-42-26-5444-MLP_est" && run != "2026-10-01-08-06-33-5444-MLP_est", "no training actuators known for policy " << run)
-  return {false, 0.0, 0.0, 90.0, 1.0, 0.0, 0.0, 25.0};
-}
-
 /// One exported checkpoint: normalization, actor and the optional estimator, read from policy.txt.
 struct Policy {
   std::string name, label;
@@ -179,7 +147,6 @@ struct Policy {
   int obDim = 0, scanType = 0, scanN = 0, estDim = 0, estInputDim = 0;
   Eigen::VectorXd obMean, obStd, bound, estInMean, estInStd, estOutMean, estOutStd;
   Mlp actor, estimator;
-  Motor trained;
 };
 
 Policy loadPolicy(const std::string& path) {
@@ -271,7 +238,6 @@ std::vector<Policy> loadPolicies(const std::string& rsc) {
     Policy p = loadPolicy(rsc + "/policies/" + key + "/policy.txt");
     p.name = key;
     p.label = rest;
-    p.trained = trainedMotor(key);
     policies.push_back(std::move(p));
   }
   RSFATAL_IF(policies.empty(), "no policy listed in " << rsc << "/policies.txt")
