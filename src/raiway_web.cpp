@@ -1,13 +1,16 @@
 // Raiway in the browser: RaiSim and the policy run in WebAssembly on the page and Rayrai draws them on its canvas.
 // The panel and held arrow/WASD keys give the velocity command; the panel also chooses terrain, level and policy,
-// or the parkour course, where one expert per obstacle follows a goal past it.
+// or one parkour expert's obstacle and its size, where the expert follows a goal past it.
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -31,13 +34,14 @@ constexpr float kFontSize = 20.0f;
 const std::array<std::pair<const char*, ImU32>, 3> kJointGroups{
     {{"hip", IM_COL32(70, 130, 245, 255)}, {"knee", IM_COL32(235, 95, 65, 255)}, {"wheel", IM_COL32(60, 190, 110, 255)}}};
 
-/// the restitution choices; the terrain starts at 0.5, the course at the experts' 0.65 (cfg.yaml coeff_default)
+/// the restitution choices; the terrain starts at 0.5, an expert's scene at the experts' 0.65 (cfg.yaml coeff_default)
 constexpr std::array<double, 7> kRestitutions{0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.65};
 constexpr int kTerrainRestitution = 5, kCourseRestitution = 6;
 
+/// scene 0 is the terrain, scene k the obstacle of kSceneTasks[k - 1], sized in metres
 struct Controls {
   float vx = 0.0f, wz = 0.0f, keyVx = 1.5f, keyWz = 1.0f, levelSlider = 1.0f, level = 1.0f;
-  float courseLevelSlider = float(kCourseLevel), courseLevel = float(kCourseLevel);
+  std::vector<float> sizeSlider, size;
   int scene = 0, terrain = 1, policy = 0, restitution = kTerrainRestitution;
   bool paused = false, showScan = false;
 };
@@ -178,12 +182,30 @@ void plotRegion(const char* title, const JointHistory& h, int joint, ImU32 color
   ImGui::EndGroup();
 }
 
-/// Level edits reach c.level only once the slider is released, since every change rebuilds the terrain.
+/// "box height" -> "Box height [m]"
+std::string sizeLabel(const ObstacleKind& kind) {
+  std::string label = kind.quantity + " [m]";
+  label[0] = char(std::toupper(label[0]));
+  return label;
+}
+
+/// the value of key in a "?a=1&b=2" query string
+std::optional<std::string> queryValue(const std::string& query, const std::string& key) {
+  size_t at = query.empty() || query[0] != '?' ? 0 : 1;
+  while (at < query.size()) {
+    const size_t end = std::min(query.find('&', at), query.size()), eq = query.find('=', at);
+    if (eq < end && query.compare(at, eq - at, key) == 0) return query.substr(eq + 1, end - eq - 1);
+    at = end + 1;
+  }
+  return std::nullopt;
+}
+
+/// Level and size edits reach c.level and c.size only once the slider is released, since every change rebuilds the scene.
 void drawPanel(Controls& c, const RaiwayDemo& demo, const Readout& r, const JointHistory& h, bool& reset) {
   ImGui::SetNextWindowPos(ImVec2(12, 12), ImGuiCond_FirstUseEver);
   ImGui::SetNextWindowBgAlpha(0.85f);
   ImGui::Begin("Raiway", nullptr, ImGuiWindowFlags_AlwaysAutoResize);
-  ImGui::Combo("Scene", &c.scene, "terrain\0parkour course (experts)\0");
+  ImGui::Combo("Scene", &c.scene, "terrain\0jumpup expert: step up onto a box\0gap expert: jump a gap\0jumpdown expert: step down off a box\0");
   if (c.scene == 0) {
     ImGui::TextUnformatted("Policy");
     ImGui::SetNextItemWidth(2.0f * kPlotWidth + ImGui::GetStyle().ItemSpacing.x);
@@ -196,18 +218,11 @@ void drawPanel(Controls& c, const RaiwayDemo& demo, const Readout& r, const Join
     ImGui::SliderFloat("Terrain level", &c.levelSlider, 0.0f, 1.0f, "%.2f");
     if (ImGui::IsItemDeactivatedAfterEdit()) c.level = c.levelSlider;
   } else {
-    ImGui::SliderFloat("Course level", &c.courseLevelSlider, 0.0f, 1.0f, "%.2f");
-    if (ImGui::IsItemDeactivatedAfterEdit()) c.courseLevel = c.courseLevelSlider;
-  }
-  /// the frame that picks the course still runs the terrain until the panel's choice is applied
-  if (c.scene == 1 && demo.onCourse()) {
-    const Course& course = demo.course();
-    const double up = course.obstacles[0].nearX, gap = course.obstacles[1].farX - course.obstacles[1].nearX;
-    ImGui::TextDisabled("step up %.2f m, gap %.2f m, step down %.2f m, slab %.2f m up",
-                        course.topAt(up + 0.01) - course.topAt(up - 0.01), gap,
-                        course.topAt(course.obstacles[2].nearX - 0.01) - course.topAt(course.obstacles[2].nearX + 0.01),
-                        course.ceilingAt(course.obstacles[3].nearX + 0.01) - course.topAt(course.obstacles[3].nearX + 0.01));
-    ImGui::Text("Expert     %s, obstacle %d of %d", demo.policy().task.c_str(), demo.obstacleIndex() + 1, int(course.obstacles.size()));
+    const int k = c.scene - 1;
+    const ObstacleKind& kind = obstacleKind(kSceneTasks[k]);
+    ImGui::SliderFloat(sizeLabel(kind).c_str(), &c.sizeSlider[k], float(kind.minSize()), float(kind.maxSize()), "%.2f", ImGuiSliderFlags_AlwaysClamp);
+    if (ImGui::IsItemDeactivatedAfterEdit()) c.size[k] = c.sizeSlider[k];
+    ImGui::TextDisabled("training's range, difficulty 0 to %g", kind.ceilingCap);
   }
   ImGui::Combo("Restitution", &c.restitution, "0\0" "0.1\0" "0.2\0" "0.3\0" "0.4\0" "0.5\0" "0.65\0");
   ImGui::Separator();
@@ -217,7 +232,7 @@ void drawPanel(Controls& c, const RaiwayDemo& demo, const Readout& r, const Join
     ImGui::SliderFloat("Key forward speed [m/s]", &c.keyVx, 0.0f, 1.5f, "%.2f");
     ImGui::SliderFloat("Key yaw rate [rad/s]", &c.keyWz, 0.0f, 2.0f, "%.2f");
   } else {
-    ImGui::TextDisabled("Each expert drives to the green goal past its obstacle,\ncommanded as in training; the keys are not used.");
+    ImGui::TextDisabled("The expert drives to the green goal past the obstacle,\ncommanded as in training; the keys are not used.\nIt restarts after the goal, a fall or %.0f s.", kCourseTimeout);
   }
   reset |= ImGui::Button("Reset (R)");
   ImGui::SameLine();
@@ -297,10 +312,27 @@ int main() {
                                            {1.0f, 0.4f, 0.1f, 1.0f});
     auto goal = viewer.addInstancedVisuals("goal", raisim::Shape::Sphere, {0.08f, 0.08f, 0.08f}, {0.1f, 0.85f, 0.3f, 0.9f},
                                            {0.1f, 0.85f, 0.3f, 0.9f});
-    Controls controls, applied;
+    Controls controls;
+    for (const auto& task : kSceneTasks) controls.sizeSlider.push_back(float(obstacleKind(task).size(kSceneDifficulty)));
+    controls.size = controls.sizeSlider;
+    Controls applied = controls;
 #if defined(__EMSCRIPTEN__)
-    /// ?scene=course links straight to the parkour course
-    if (std::string(emscripten_run_script_string("location.search")).find("scene=course") != std::string::npos) controls.scene = 1;
+    /// ?scene=jumpup&h=0.4, ?scene=gap&w=1.2 or ?scene=jumpdown&h=0.5 links straight to an expert's obstacle of that size in metres
+    const std::string query = emscripten_run_script_string("location.search");
+    if (const auto scene = queryValue(query, "scene")) {
+      const auto it = std::find(kSceneTasks.begin(), kSceneTasks.end(), *scene);
+      if (it == kSceneTasks.end()) std::cout << "no scene " << *scene << ": jumpup, gap or jumpdown" << std::endl;
+      else {
+        const int k = int(it - kSceneTasks.begin());
+        const ObstacleKind& kind = obstacleKind(*it);
+        controls.scene = k + 1;
+        if (const auto size = queryValue(query, *it == "gap" ? "w" : "h")) {
+          const double wanted = std::atof(size->c_str()), kept = std::clamp(wanted, kind.minSize(), kind.maxSize());
+          if (kept != wanted) std::cout << "a " << kind.quantity << " of " << *size << " m is outside training's " << kind.minSize() << " to " << kind.maxSize() << " m; using " << kept << " m" << std::endl;
+          controls.size[k] = controls.sizeSlider[k] = float(kept);
+        }
+      }
+    }
 #endif
     Readout readout;
     JointHistory history;
@@ -373,10 +405,11 @@ int main() {
       drawPolicyNote(demo.policy());
       const bool sceneChanged = controls.scene != applied.scene;
       const bool terrainChanged = controls.scene == 0 && (sceneChanged || controls.terrain != applied.terrain || controls.level != applied.level);
-      const bool courseChanged = controls.scene == 1 && (sceneChanged || controls.courseLevel != applied.courseLevel);
+      const int expert = controls.scene - 1;
+      const bool courseChanged = expert >= 0 && (sceneChanged || controls.size[expert] != applied.size[expert]);
       if (controls.policy != applied.policy) demo.setPolicy(controls.policy);
       if (terrainChanged) demo.setTerrain(controls.terrain, controls.level);
-      else if (courseChanged) demo.setCourse(parkourCourse(controls.courseLevel));
+      else if (courseChanged) demo.setCourse(expertCourse(kSceneTasks[expert], controls.size[expert]));
       else if (reset) demo.reset();
       /// a new episode starts on a control step, as in training
       if (terrainChanged || courseChanged || reset || controls.policy != applied.policy) {

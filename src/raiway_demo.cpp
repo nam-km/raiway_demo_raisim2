@@ -1,7 +1,7 @@
-// Raiway, a wheel-legged biped, drives its perceptive RL policy over stairs, blocks, holes and hurdles, or runs a
-// parkour course with one expert per obstacle. The viewer's Controls window and the arrow keys, held on this display
-// or sent by web/keys.py from another computer, give the velocity command; the Controls window also chooses the
-// scene, terrain, level and policy. On the course each expert follows a goal past its obstacle instead.
+// Raiway, a wheel-legged biped, drives its perceptive RL policy over stairs, blocks, holes and hurdles, or one parkour
+// expert crosses its obstacle. The viewer's Controls window and the arrow keys, held on this display or sent by
+// web/keys.py from another computer, give the velocity command; the Controls window also chooses the scene, terrain,
+// level, policy and obstacle size. An expert follows a goal past its obstacle instead.
 
 #include <arpa/inet.h>
 #include <fcntl.h>
@@ -9,6 +9,8 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include <array>
+#include <cctype>
 #include <chrono>
 #include <cstdio>
 
@@ -141,37 +143,33 @@ int terrainIndex(const std::string& name) {
   return int(it - kTerrainNames.begin());
 }
 
-/// --headless course <seconds> [first obstacle] [level]: runs the parkour course from before that obstacle and prints each handover, fall and finish.
-int runCourse(raisim::World& world, RaiwayDemo& demo, int argc, char* argv[]) {
+/// --headless <expert task> <seconds> [size m]: runs one expert's obstacle and prints how each episode ended.
+int runExpert(raisim::World& world, RaiwayDemo& demo, int argc, char* argv[]) {
+  const std::string task = argv[2];
+  const ObstacleKind& kind = obstacleKind(task);
   const double seconds = std::stod(argv[3]);
-  const int first = argc > 4 ? std::stoi(argv[4]) : 0;
-  const double level = argc > 5 ? std::stod(argv[5]) : kCourseLevel;
-  demo.setCourse(parkourCourse(level), first);
+  const double size = argc > 4 ? std::stod(argv[4]) : kind.size(kSceneDifficulty);
+  demo.setCourse(expertCourse(task, size));
   const int steps = int(std::lround(seconds / demo.policy().conDt));
-  int falls = 0, resets = 0, finishes = 0, mostPassed = 0;
+  std::array<int, 4> ends{};
   for (int step = 0; step < steps; step++) {
     demo.control(0.0, 0.0);
     for (int k = 0, n = demo.substeps(); k < n; k++) {
       demo.applyPd();
       world.integrate();
     }
-    const int passed = demo.obstaclesPassed();
-    mostPassed = std::max(mostPassed, passed);
-    if (demo.checkEpisode()) {
-      resets++;
-      falls += demo.lastResetWasFall();
-      finishes += !demo.lastResetWasFall() && first + passed == int(demo.course().obstacles.size());
-    }
+    if (demo.checkEpisode()) ends[int(demo.lastEpisodeEnd())]++;
   }
-  std::cout << "course level " << level << " from obstacle " << first << " (" << demo.course().obstacles[first].task << "): at most " << mostPassed
-            << " obstacles passed in one run, " << finishes << " finishes, " << falls << " falls, " << resets << " resets in " << seconds << " s" << std::endl;
+  std::cout << task << " expert, " << kind.quantity << " " << size << " m: " << ends[int(EpisodeEnd::kFinish)] << " reached the goal, "
+            << ends[int(EpisodeEnd::kFall)] << " fell, " << ends[int(EpisodeEnd::kTimeout)] << " timed out, " << ends[int(EpisodeEnd::kLeftMap)]
+            << " left the map in " << seconds << " s" << std::endl;
   return 0;
 }
 
 /// --headless <terrain> <vx> <wz> <seconds> [level] [policy index]: drives without a server and prints the tracking.
 int runHeadless(raisim::World& world, RaiwayDemo& demo, int argc, char* argv[]) {
-  if (argc > 3 && std::string(argv[2]) == "course") return runCourse(world, demo, argc, argv);
-  RSFATAL_IF(argc < 6, "usage: raiway_demo --headless <terrain> <vx> <wz> <seconds> [level] [policy index], or --headless course <seconds> [first obstacle] [level]")
+  if (argc > 3 && std::find(kExpertTasks.begin(), kExpertTasks.end(), argv[2]) != kExpertTasks.end()) return runExpert(world, demo, argc, argv);
+  RSFATAL_IF(argc < 6, "usage: raiway_demo --headless <terrain> <vx> <wz> <seconds> [level] [policy index], or --headless <jumpup|gap|jumpdown> <seconds> [size m]")
   const int terrain = terrainIndex(argv[2]);
   const double vx = std::stod(argv[3]), wz = std::stod(argv[4]), seconds = std::stod(argv[5]);
   const double level = argc > 6 ? std::stod(argv[6]) : 1.0;
@@ -242,8 +240,17 @@ int main(int argc, char* argv[]) {
   const size_t levelSlider = server.addSlider("Terrain level", 0.0, 1.0, 1.0);
   const size_t policySlider = server.addSlider("Policy (" + policyNames + ")", 0.0, double(demo.policies().size() - 1), 0.0);
   const size_t resetSlider = server.addSlider("Reset (move to reset)", 0.0, 1.0, 0.0);
-  const size_t sceneSlider = server.addSlider("Scene (0 terrain, 1 parkour course: jumpup, gap, jumpdown, crawl experts)", 0.0, 1.0, 0.0);
-  const size_t courseLevelSlider = server.addSlider("Course level (training difficulty)", 0.0, 1.0, kCourseLevel);
+  const size_t sceneSlider = server.addSlider("Scene (0 terrain, 1 jumpup, 2 gap, 3 jumpdown expert)", 0.0, double(kSceneTasks.size()), 0.0);
+  /// one size slider per expert, over its training range, in centimetres once settled
+  std::vector<size_t> sizeSliders;
+  std::vector<int> applied{1, 100, 0, 0};
+  for (const auto& task : kSceneTasks) {
+    const ObstacleKind& kind = obstacleKind(task);
+    std::string label = kind.quantity + ", " + task + " [m]";
+    label[0] = char(std::toupper(label[0]));
+    sizeSliders.push_back(server.addSlider(label, kind.minSize(), kind.maxSize(), kind.size(kSceneDifficulty)));
+    applied.push_back(int(std::lround(100.0 * kind.size(kSceneDifficulty))));
+  }
   server.setBindLoopbackOnly(!lan);
   server.launchServer(port);
   server.focusOn(demo.robot());
@@ -253,9 +260,7 @@ int main(int argc, char* argv[]) {
   auto* goalVisual = server.addVisualSphere("goal", 0.08, 0.1, 0.85, 0.3, 0.9);
 
   using Clock = std::chrono::steady_clock;
-  const int courseLevel = int(std::lround(100.0 * kCourseLevel));
-  int applied[5] = {1, 100, 0, 0, courseLevel};
-  int pending[5] = {1, 100, 0, 0, courseLevel};
+  std::vector<int> pending = applied;
   Clock::time_point changed = Clock::now();
   double lastReset = server.getSlider(resetSlider);
   HeldKeys keys;
@@ -274,12 +279,11 @@ int main(int argc, char* argv[]) {
       wz = held.turn * server.getSlider(keyWzSlider);
     }
     if (held.reset || remote.reset) demo.reset();
-    /// a dragged slider settles for half a second before its scene, terrain, level or policy is rebuilt
-    const int wanted[5] = {int(std::lround(server.getSlider(terrainSlider))), int(std::lround(100.0 * server.getSlider(levelSlider))),
-                           int(std::lround(server.getSlider(policySlider))), int(std::lround(server.getSlider(sceneSlider))),
-                           int(std::lround(100.0 * server.getSlider(courseLevelSlider)))};
-    for (int i = 0; i < 5; i++)
-      if (wanted[i] != pending[i]) { pending[i] = wanted[i]; changed = Clock::now(); }
+    /// a dragged slider settles for half a second before its scene, terrain, level, policy or obstacle is rebuilt
+    std::vector<int> wanted{int(std::lround(server.getSlider(terrainSlider))), int(std::lround(100.0 * server.getSlider(levelSlider))),
+                            int(std::lround(server.getSlider(policySlider))), int(std::lround(server.getSlider(sceneSlider)))};
+    for (size_t slider : sizeSliders) wanted.push_back(int(std::lround(100.0 * server.getSlider(slider))));
+    if (wanted != pending) { pending = wanted; changed = Clock::now(); }
     if (Clock::now() - changed > std::chrono::milliseconds(500)) {
       if (pending[2] != applied[2]) {
         applied[2] = pending[2];
@@ -287,11 +291,14 @@ int main(int argc, char* argv[]) {
         std::cout << "policy " << demo.policies()[applied[2]].label << std::endl;
       }
       const bool terrainChanged = pending[0] != applied[0] || pending[1] != applied[1];
-      if (pending[3] != applied[3] || (demo.onCourse() ? pending[4] != applied[4] : terrainChanged)) {
-        for (int i : {0, 1, 3, 4}) applied[i] = pending[i];
-        if (applied[3]) {
-          demo.setCourse(parkourCourse(applied[4] / 100.0));
-          std::cout << "parkour course at level " << applied[4] / 100.0 << std::endl;
+      const int expert = pending[3] - 1;
+      if (pending[3] != applied[3] || (expert >= 0 ? pending[4 + expert] != applied[4 + expert] : terrainChanged)) {
+        applied = pending;
+        if (expert >= 0) {
+          const ObstacleKind& kind = obstacleKind(kSceneTasks[expert]);
+          const double size = applied[4 + expert] / 100.0;
+          demo.setCourse(expertCourse(kind.task, size));
+          std::cout << kind.task << " expert, " << kind.quantity << " " << size << " m" << std::endl;
         } else {
           demo.setTerrain(applied[0], applied[1] / 100.0);
           std::cout << kTerrainNames[applied[0]] << " at level " << applied[1] / 100.0 << std::endl;

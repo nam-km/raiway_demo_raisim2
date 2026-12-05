@@ -37,10 +37,32 @@ const std::vector<std::string> kExpertTasks{"jumpup", "gap", "jumpdown", "crawl"
 /// the experts' scan (SegwayController.hpp): 4 lines x 53 points from 1 m behind to 3 m ahead of the base, along its yaw heading
 constexpr int kLinePoints = 53, kScanLines = 4, kExpertScan = kLinePoints * kScanLines;
 constexpr double kLineBack = 1.0, kLineFront = 3.0, kScanClip = 2.0;
-/// a finished course restarts after this
-constexpr double kCourseRestartTime = 2.0;
-/// the course's default training difficulty r: a 0.4 m step up, a 0.69 m gap, a 0.4 m step down, a slab 1.02 m up
-constexpr double kCourseLevel = 0.4;
+/// a finished course restarts after this, and one whose goal is not reached in kCourseTimeout
+constexpr double kCourseRestartTime = 2.0, kCourseTimeout = 10.0;
+/// cfg.yaml's jump.pit_fall_depth: a wheel bottom this far below the lowest floor it may run on has fallen into a pit
+constexpr double kPitFallDepth = 0.3;
+/// the scenes start at training difficulty r = 0.4: a 0.4 m step up, a 0.69 m gap, a 0.4 m step down
+constexpr double kSceneDifficulty = 0.4;
+
+/// An expert's obstacle as its run's cfg.yaml course block sizes it at difficulty r, sizeAt0 + sizePerR r metres for r from 0 to ceiling_cap.
+struct ObstacleKind {
+  std::string task, quantity;
+  double sizeAt0, sizePerR, ceilingCap;
+  double size(double r) const { return sizeAt0 + sizePerR * r; }
+  double minSize() const { return std::min(size(0.0), size(ceilingCap)); }
+  double maxSize() const { return std::max(size(0.0), size(ceilingCap)); }
+};
+/// step_scale 1, width_min 0.05 + width_scale 1.6 r, clearance_max 1.3 - (1.3 - clearance_min 0.6) r; ceiling_cap 2 for the gap, 1 for the others
+const std::vector<ObstacleKind> kObstacleKinds{{"jumpup", "box height", 0.0, 1.0, 1.0}, {"gap", "gap width", 0.05, 1.6, 2.0},
+                                               {"jumpdown", "drop height", 0.0, 1.0, 1.0}, {"crawl", "slab clearance", 1.3, -0.7, 1.0}};
+/// the experts a scene offers; crawl is left out for now
+const std::vector<std::string> kSceneTasks{"jumpup", "gap", "jumpdown"};
+
+const ObstacleKind& obstacleKind(const std::string& task) {
+  const auto it = std::find_if(kObstacleKinds.begin(), kObstacleKinds.end(), [&](const ObstacleKind& k) { return k.task == task; });
+  RSFATAL_IF(it == kObstacleKinds.end(), "no expert for a " << task << " obstacle")
+  return *it;
+}
 
 double xAt(int i) { return kX0 + i * kGrid; }
 double yAt(int j) { return kY0 + j * kGrid; }
@@ -166,30 +188,29 @@ struct Course {
   }
 };
 
-/// A step up, a gap, a step down and a slab too tall to jump, each with flat floor before and after, as one expert per obstacle meets them.
-/// The level is training's difficulty r, each obstacle sized by its task's course block in cfg.yaml (slab_length at the tester's middle draw).
-Course parkourCourse(double level) {
-  const double stepUp = level, gapWidth = 0.05 + 1.6 * level, stepDown = level, clearance = 1.3 - 0.7 * level, slabLength = 1.25;
-  /// 3 m after an obstacle leaves 2 m from the goal 1 m past it to the next edge, inside the experts' spawn distances; the slab sits farther so the jumpdown expert's scan never meets a ceiling it was not trained with
-  const double runUp = 2.0, landing = 3.0, beforeSlab = 4.5, pitDepth = 1.5, slabTop = 3.0, after = 4.0;
+/// One expert's training course with no neighbouring level (Environment::placeCourse): near floor, the obstacle of `size` metres, far floor.
+Course expertCourse(const std::string& task, double size) {
+  const ObstacleKind& kind = obstacleKind(task);
+  RSFATAL_IF(size < kind.minSize() - 1e-6 || size > kind.maxSize() + 1e-6, task << ": a " << kind.quantity << " of " << size << " m is outside training's "
+                                                                               << kind.minSize() << " to " << kind.maxSize() << " m")
+  /// the spawn distance is the middle of training's 0.5 to 2.5 m; the far floor holds the goal 1 m past the obstacle and the scan's 3 m beyond it
+  const double spawnDistance = 1.5, behind = 3.0, farLength = 5.0, pitDepth = 1.5, slabTop = 3.0, slabLength = 1.25;
   Course c;
-  double x = c.startX + runUp, z = 0.0;
-  c.levels.push_back({x, z});
-  c.obstacles.push_back({"jumpup", x, x});
-  z += stepUp;
-  x += landing;
-  c.levels.push_back({x, z});
-  c.obstacles.push_back({"gap", x, x + gapWidth});
-  c.levels.push_back({x + gapWidth, z - pitDepth});
-  x += gapWidth + landing;
-  c.levels.push_back({x, z});
-  c.obstacles.push_back({"jumpdown", x, x});
-  z -= stepDown;
-  x += beforeSlab;
-  c.levels.push_back({x, z});
-  c.obstacles.push_back({"crawl", x, x + slabLength});
-  c.levels.push_back({x + slabLength, z, z + clearance, z + slabTop});
-  c.levels.push_back({x + slabLength + after, z});
+  c.x0 = c.startX - behind;
+  const double nearX = c.startX + spawnDistance;
+  double farX = nearX, farZ = 0.0;
+  c.levels.push_back({nearX, 0.0});
+  if (task == "jumpup") farZ = size;
+  else if (task == "jumpdown") farZ = -size;
+  else if (task == "gap") {
+    farX += size;
+    c.levels.push_back({farX, -pitDepth});
+  } else {
+    farX += slabLength;
+    c.levels.push_back({farX, 0.0, size, slabTop});
+  }
+  c.levels.push_back({farX + farLength, farZ});
+  c.obstacles.push_back({task, nearX, farX});
   return c;
 }
 
@@ -356,6 +377,9 @@ std::vector<Policy> loadExperts(const std::string& rsc) {
   return experts;
 }
 
+/// why the last episode was reset
+enum class EpisodeEnd { kFall, kLeftMap, kFinish, kTimeout };
+
 /// The robot, its terrain and the controller the training environment runs: observation, policy, PD torques, resets.
 /// On a terrain the chosen policy follows the velocity command; on the parkour course the expert of the obstacle ahead follows a goal past it.
 class RaiwayDemo {
@@ -395,7 +419,6 @@ class RaiwayDemo {
   const Policy& policy() const { return course_ ? experts_[expertIndex_] : policies_[policyIndex_]; }
   bool onCourse() const { return course_.has_value(); }
   const Course& course() const { return *course_; }
-  int obstacleIndex() const { return obstacle_; }
   const Eigen::Vector2d& goal() const { return goal_; }
   const Eigen::Vector3d& command() const { return command_; }
   /// no material pair is defined, so every contact takes the default material, as training's does with its randomization off
@@ -516,7 +539,7 @@ class RaiwayDemo {
     robot_->setGeneralizedForce(Eigen::VectorXd::Zero(gvDim_));
     unlock();
     fallTime_ = finishTime_ = -1.0;
-    passed_ = 0;
+    episodeStart_ = world_.getWorldTime();
     if (course_) {
       startObstacle(firstObstacle_);
       return;
@@ -594,7 +617,7 @@ class RaiwayDemo {
     }
   }
 
-  /// After a control step: hands the course on to the next expert, and resets a robot that fell (held a moment so the fall is visible), left the map or finished the course.
+  /// After a control step: hands the course on to the next expert, and resets a robot that fell (held a moment so the fall is visible), left the map, finished the course or did not in kCourseTimeout.
   bool checkEpisode() {
     updateState();
     const double t = world_.getWorldTime();
@@ -606,23 +629,24 @@ class RaiwayDemo {
     bool outside = gc_[0] < kX0 + 0.5 || gc_[0] > kX1 - 0.5 || std::abs(gc_[1]) > kY1 - 0.5;
     if (course_) outside = gc_[0] < course_->x0 + 0.5 || gc_[0] > course_->levels.back().x1 - 0.5 || std::abs(gc_[1]) > course_->halfWidth - 0.5;
     const bool finished = finishTime_ >= 0.0 && t - finishTime_ >= kCourseRestartTime;
-    if (outside || finished || (fallTime_ >= 0.0 && t - fallTime_ >= kFallHoldTime)) {
-      lastResetWasFall_ = fallTime_ >= 0.0;
-      if (outside && !lastResetWasFall_) std::cout << "left the map at t " << t << " s, x " << gc_[0] << " m, y " << gc_[1] << " m" << std::endl;
+    const bool timedOut = course_ && fallTime_ < 0.0 && finishTime_ < 0.0 && t - episodeStart_ >= kCourseTimeout;
+    if (outside || finished || timedOut || (fallTime_ >= 0.0 && t - fallTime_ >= kFallHoldTime)) {
+      lastEnd_ = fallTime_ >= 0.0 ? EpisodeEnd::kFall : finished ? EpisodeEnd::kFinish : outside ? EpisodeEnd::kLeftMap : EpisodeEnd::kTimeout;
+      if (lastEnd_ == EpisodeEnd::kLeftMap) std::cout << "left the map at t " << t << " s, x " << gc_[0] << " m, y " << gc_[1] << " m" << std::endl;
+      if (lastEnd_ == EpisodeEnd::kTimeout) std::cout << "no goal within " << kCourseTimeout << " s, at x " << axleMid_[0] << " m" << std::endl;
       reset();
       return true;
     }
     return false;
   }
 
-  bool lastResetWasFall() const { return lastResetWasFall_; }
-  /// obstacles passed since the last reset, counted from the first one the robot started before
-  int obstaclesPassed() const { return passed_; }
+  bool lastResetWasFall() const { return lastEnd_ == EpisodeEnd::kFall; }
+  EpisodeEnd lastEpisodeEnd() const { return lastEnd_; }
 
   /// On the course a wheel is the only body that may touch the floor, and a slab may be grazed, as in training; elsewhere shanks may touch too.
   bool fallen() const { return !fallReason().empty(); }
 
-  /// what ended the run: a body's contact, or the tilt; empty while the robot stands
+  /// what ended the run: a body's contact, a wheel in a pit, or the tilt; empty while the robot stands
   std::string fallReason() const {
     for (const auto& contact : robot_->getContacts()) {
       if (course_ && contact.skip()) continue;
@@ -631,6 +655,15 @@ class RaiwayDemo {
       const bool allowed = std::find(contactBodies_.begin(), allowedEnd, body) != allowedEnd;
       const bool slab = std::find(slabs_.begin(), slabs_.end(), contact.getPairObjectIndex()) != slabs_.end();
       if (contact.isSelfCollision() || (!allowed && !(course_ && slab))) return robot_->getBodyNames()[body] + (contact.isSelfCollision() ? " self-collision" : " contact");
+    }
+    if (course_) {
+      /// SegwayController's pit fall: past the obstacle the floor is the landing, before it the lower of the landing and the near floor
+      const auto& o = course_->obstacles[obstacle_];
+      const double nearZ = course_->topAt(o.nearX - 1e-6), farZ = course_->topAt(o.farX + 1e-6);
+      for (int i = 0; i < 2; i++) {
+        const Eigen::Vector3d bottom = wheelBottom(i);
+        if (bottom[2] < (bottom[0] >= o.farX ? farZ : std::min(nearZ, farZ)) - kPitFallDepth) return "wheel in the pit";
+      }
     }
     if (course_ && policy().lieBack) return std::abs(baseRot_(2, 1)) > std::sin(policy().rollLimit) ? "roll" : "";
     return baseRot_(2, 2) < 0.5 ? "tilt" : "";
@@ -642,6 +675,17 @@ class RaiwayDemo {
     raisim::Vec<3> pos;
     robot_->getBodyPose(contactBodies_[i], rot, pos);
     return pos.e() + rot.e().col(1) * (i == 0 ? kTireOffset : -kTireOffset);
+  }
+
+  /// SegwayController's wheel bottom: the tire's lowest point, the rim below the centre in the wheel plane less the half width a camber lowers
+  Eigen::Vector3d wheelBottom(int i) const {
+    raisim::Mat<3, 3> rot;
+    raisim::Vec<3> pos;
+    robot_->getBodyPose(contactBodies_[i], rot, pos);
+    const Eigen::Vector3d axle = rot.e().col(1);
+    Eigen::Vector3d bottom = wheelCenter(i) + kWheelRadius * (-Eigen::Vector3d::UnitZ() + axle * axle[2]).normalized();
+    bottom[2] -= kWheelHalfWidth * std::abs(axle[2]);
+    return bottom;
   }
 
   /// Environment::nominalTireTrack: the tire centres' lateral distance in the URDF's standing pose
@@ -753,8 +797,7 @@ class RaiwayDemo {
     const Policy& p = policy();
     const bool upright = !p.lieBack || baseRot_(2, 2) > p.uprightMin;
     if (finishTime_ >= 0.0 || axleMid_[0] < goal_[0] - p.arriveRadius || !upright || !wheelsOnGround()) return;
-    passed_++;
-    std::cout << "passed the " << p.task << " obstacle at t " << t << " s, x " << axleMid_[0] << " m" << std::endl;
+    std::cout << "passed the " << p.task << " obstacle at t " << t << " s, axle at x " << axleMid_[0] << " m, z " << axleMid_[2] << " m" << std::endl;
     if (obstacle_ + 1 < int(course_->obstacles.size())) startObstacle(obstacle_ + 1);
     else {
       finishTime_ = t;
@@ -891,7 +934,7 @@ class RaiwayDemo {
   raisim::World& world_;
   std::function<void(bool)> lockWorld_;
   std::vector<Policy> policies_, experts_;
-  int policyIndex_ = 0, terrainType_ = 1, expertIndex_ = 0, obstacle_ = 0, firstObstacle_ = 0, passed_ = 0;
+  int policyIndex_ = 0, terrainType_ = 1, expertIndex_ = 0, obstacle_ = 0, firstObstacle_ = 0;
   raisim::ArticulatedSystem* robot_ = nullptr;
   raisim::HeightMap* heightMap_ = nullptr;
   std::optional<Course> course_;
@@ -918,7 +961,8 @@ class RaiwayDemo {
   Eigen::VectorXd estimate_;
   double fallTime_ = -1.0, finishTime_ = -1.0;
   double friction_ = 0.8, restitution_ = kDefaultRestitution, restitutionThreshold_ = 0.1;
-  bool lastResetWasFall_ = false;
+  double episodeStart_ = 0.0;
+  EpisodeEnd lastEnd_ = EpisodeEnd::kFall;
 };
 
 }  // namespace raiway

@@ -25,23 +25,26 @@ the request lies outside it: a TQ RoboDrive ILM 115x25 (star-serial: 0.281 N·m/
 URDF's limits. The region is drawn only; the simulation keeps the URDF's 90 N·m clip, as in training, so the applied
 torque never leaves it and only the request shows what the motors could not give.
 
-## Parkour course
+## Parkour experts
 
-The *Scene* choice (page panel or `?scene=course`, server slider, `--headless course`) swaps the terrain for a course of a 0.4 m step up, a
-0.69 m gap, a 0.4 m step down and a slab 1.02 m above the floor with its top 3 m up, so it cannot be jumped. Its *level*
-is training's difficulty r for all four (step r m, gap 0.05 + 1.6 r m, slab 1.3 − 0.7 r m up). One expert of
-`raiway_parkour_crawl` runs each obstacle: jumpup, gap, jumpdown and crawl, which lies back to pass under the slab. Each
-follows training's goal command toward a goal 1 m past its obstacle. Its velocity (at most 1 m/s) slows inside 1 m of
-the goal, and its yaw rate turns toward it. At the goal, with both wheels down and upright again, the next expert takes
-over from the robot's state. That is the same relay start training spawns from. The experts read training's two-layer
-voxel scan without its noise: four lines along the yaw heading through the base, under the nominal tire centres and a
-third of the way in (±0.298 m and ±0.099 m, from the URDF's standing pose), and per point the base height over the floor
-along gravity and the clearance up to a ceiling. They drive EM-MOR actuators at the 78 N·m effort and 56 V bus they
-trained with, on 0.65 restitution. Contact with anything other than a wheel ends a run, except that a body may graze the
-slab.
+The *Scene* choice (page panel, server slider, `--headless <task>`) swaps the terrain for one obstacle and the expert of
+`raiway_parkour_crawl` trained for it: *jumpup* steps up onto a box, *gap* jumps a gap, *jumpdown* steps down off a box.
+The scene is that expert's training course without neighbouring levels: the near floor, an edge 1.5 m ahead of the
+spawn (training spawns 0.5–2.5 m before it), the obstacle and the far floor; a gap is a pit 1.5 m deep. The slider sets
+the obstacle in metres over training's range, difficulty r from 0 to the run's `course.ceiling_cap`: box height r
+(0–1 m), gap width 0.05 + 1.6 r (0.05–3.25 m), drop height r (0–1 m). The page also takes it from the URL, e.g.
+`?scene=jumpup&h=0.4`, `?scene=gap&w=1.2`, `?scene=jumpdown&h=0.6`. The expert follows training's goal command toward a
+goal 1 m past the obstacle: its velocity (at most 1 m/s) slows inside 1 m of the goal and its yaw rate turns toward it.
+Reaching the goal with both wheels down restarts the scene after 2 s, as does a fall after 1 s, no goal within 10 s, or
+a new size. The experts read training's two-layer voxel scan without its noise: four lines along the yaw heading
+through the base, under the nominal tire centres and a third of the way in (±0.298 m and ±0.099 m, from the URDF's
+standing pose), and per point the base height over the floor along gravity and the clearance up to a ceiling. They
+drive EM-MOR actuators at the 78 N·m effort and 56 V bus they trained with, on 0.65 restitution. A fall is contact with
+anything other than a wheel, tilt past 60°, or a wheel 0.3 m below the floor it may run on (training's pit fall). The
+crawl expert, which lies back to pass under a slab, is not offered yet.
 
 ```bash
-./build/raiway_demo --headless course 20 [first obstacle 0-3] [level]   # prints each handover, fall and finish
+./build/raiway_demo --headless gap 20 1.5   # task seconds [size m]: prints each goal and fall, then the count
 ```
 
 ## Browser page
@@ -91,7 +94,7 @@ It adds `policies/<name>/policy.txt` and its line in `policies.txt`, and writes 
 `policy.txt` holds the observation normalizer, the actor (LeakyReLU, `action_bound` tanh) and the optional estimator.
 Rebuild the page (or push) after an export.
 
-The course's experts live in `experts/<task>/policy.txt` (format 2: the goal command inside the observation, the
+The experts live in `experts/<task>/policy.txt` (format 2: the goal command inside the observation, the
 estimator over six proprioceptive frames unless the actor was trained with `--no_est`, effort, actuator, material,
 goal law and lie-back limits). Re-export one with the training conda env's python:
 
@@ -100,17 +103,24 @@ python tools/export_expert.py -w <RUN>/full_N.pt                         # a run
 python tools/export_expert.py -w <WARM>/full_N.pt --env_cfg <cfg.yaml>   # a checkpoint whose cfg predates the env, e.g. warm_gap
 ```
 
+jumpup, gap and jumpdown are the `--no_est` runs (actor input 454) of `raiway_parkour_crawl` d76f541d; gap is an
+intermediate checkpoint of a run still training. Swap in its final one with:
+
+```bash
+python tools/export_expert.py -w ../raisimGymForSegway/raisimGymForSegway/data/raiway_parkour_crawl/2026-12-05-09-08-14-6006-gap-no_est/full_18000.pt
+```
+
 The task comes from the run's cfg. `--env_cfg` names the training `cfg.yaml` (tasks block folded for the task) that
-gives the time steps, actuator, materials and goal law. Then `tools/parity.sh <training repo> <data dir> [env cfg]
-[python]` (the data dir holds the runs named on each file's `checkpoint` line; the current experts' are in
-`raisimGymForSegway/data/raiway_parkour_crawl/archive_with_est`) rolls each exported expert out in the training env
+gives the time steps, actuator, materials and goal law. Then `[TASKS="jumpup gap jumpdown"] tools/parity.sh <training repo> <data dir> [env cfg] [python]` (the training repo at
+the runs' commit, e.g. a worktree of d76f541d; the data dir holds the runs named on each file's `checkpoint` line, for
+jumpup, gap and jumpdown `raisimGymForSegway/data/raiway_parkour_crawl`, for crawl its `archive_with_est`) rolls each exported expert out in the training env
 through its python module, with every randomization and neighbouring level off. It replays the states through the
 demo's controller and fails if the normalized observation, estimate (with an estimator) or action differ by more than
 1e-3. It also prints how far the demo's own physics drifts from training's.
 
 ## Code
 
-- `src/raiway_core.hpp` — terrains, the parkour course, policy loading and the controller: the deployed part of
+- `src/raiway_core.hpp` — terrains, the experts' obstacles, policy loading and the controller: the deployed part of
   `SegwayController.hpp` and `Environment.hpp` (observation, estimator history, PD at 2.5 ms substeps, resets,
   `cfg.yaml` material defaults, no randomization; for the experts the voxel scan, goal law, actuators and handover).
 - `tools/` — the experts' export and the parity test against the training env.
