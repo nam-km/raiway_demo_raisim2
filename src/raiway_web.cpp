@@ -177,6 +177,10 @@ void drawPanel(Controls& c, const RaiwayDemo& demo, const Readout& r, const Join
   ImGui::SetNextWindowPos(ImVec2(12, 12), ImGuiCond_FirstUseEver);
   ImGui::SetNextWindowBgAlpha(0.85f);
   ImGui::Begin("Raiway", nullptr, ImGuiWindowFlags_AlwaysAutoResize);
+#if defined(__EMSCRIPTEN__)
+  /// the voxel_expert branch is published under this page's address
+  if (ImGui::Button("Parkour experts page")) emscripten_run_script("window.location.href = './voxel_expert/'");
+#endif
   ImGui::TextUnformatted("Policy");
   ImGui::SetNextItemWidth(2.0f * kPlotWidth + ImGui::GetStyle().ItemSpacing.x);
   if (ImGui::BeginCombo("##policy", demo.policies()[c.policy].label.c_str())) {
@@ -221,10 +225,6 @@ void drawPanel(Controls& c, const RaiwayDemo& demo, const Readout& r, const Join
     }
   }
   ImGui::TextDisabled("Hold arrows or W/A/S/D to drive, R resets.\nDrag to orbit the camera, wheel to zoom.");
-#if defined(__EMSCRIPTEN__)
-  /// the voxel_expert branch is published under this page's address
-  if (ImGui::Button("Parkour experts page")) emscripten_run_script("window.location.href = './voxel_expert/'");
-#endif
   ImGui::End();
 }
 
