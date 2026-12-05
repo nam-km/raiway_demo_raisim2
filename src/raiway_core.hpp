@@ -21,8 +21,8 @@ constexpr double kWheelRadius = 0.254, kTireOffset = 0.09745, kWheelHalfWidth = 
 constexpr int kJoints = 6, kObHead = 28;
 constexpr int kEstLen = 4, kEstStride = 2;
 constexpr double kFallHoldTime = 1.0;
-/// raiway_parkour_crawl's experts, one per obstacle kind, read from rsc/raiway/experts/<task>/policy.txt
-const std::vector<std::string> kExpertTasks{"jumpup", "gap", "jumpdown", "crawl"};
+/// raiway_parkour_crawl's experts, read from rsc/raiway/experts/<task>/policy.txt; the crawl expert is not final and not shipped
+const std::vector<std::string> kExpertTasks{"jumpup", "gap", "jumpdown"};
 /// the experts' scan (SegwayController.hpp): 4 lines x 53 points from 1 m behind to 3 m ahead of the base, along its yaw heading
 constexpr int kLinePoints = 53, kScanLines = 4, kExpertScan = kLinePoints * kScanLines;
 constexpr double kLineBack = 1.0, kLineFront = 3.0, kScanClip = 2.0;
@@ -118,7 +118,7 @@ struct Mlp {
   }
 };
 
-/// One exported expert (policy file version 2): normalization, actor, the optional estimator, the command inside the observation, EM-MOR actuators at their own effort, and its task's limits.
+/// One exported expert (policy file version 3): normalization, actor, the optional estimator, the command inside the observation, EM-MOR actuators at their own effort and training's bus band, and its task's limits.
 struct Policy {
   std::string name, label, checkpoint;
   double simDt = 0.0025, conDt = 0.01;
@@ -127,13 +127,36 @@ struct Policy {
   Mlp actor, estimator;
   int estFrames = kEstLen, estStride = kEstStride;
   std::string task;
-  double effort = 0.0, gearRatio = 0.0, torqueConstant = 0.0, terminalResistance = 0.0, busVoltage = 0.0;
+  double effort = 0.0, gearRatio = 0.0, torqueConstant = 0.0, terminalResistance = 0.0, busVoltageMin = 0.0, busVoltageMax = 0.0;
   double friction = 0.0, restitution = 0.0, restitutionThreshold = 0.0;
   double refHorizon = 1.0, yawGain = 1.0, maxYawRate = 1.0, arriveRadius = 0.2, arriveExitRadius = 0.35, goalAhead = 1.0, goalSpeed = 1.0;
   bool lieBack = false;
   double rollLimit = 0.0, uprightMin = 0.0;
 
   int estDepth() const { return 1 + (estFrames - 1) * estStride; }
+};
+
+/// An expert's actuators at a joint as training builds them (Environment::makeActuators): peak torque at the effort, on its bus band from busLow, where the demo runs, to busHigh
+struct Motor {
+  double torqueConstant, terminalResistance, peakTorque, gearRatio, busLow, busHigh;
+  explicit Motor(const Policy& p)
+      : torqueConstant(p.torqueConstant), terminalResistance(p.terminalResistance), peakTorque(p.effort / p.gearRatio), gearRatio(p.gearRatio),
+        busLow(p.busVoltageMin), busHigh(p.busVoltageMax) {}
+  /// field-oriented control reaches a line-to-line peak of the bus voltage, sqrt(3) x the (2/3) kt phase back-EMF
+  double speedPerVolt() const { return 1.0 / (std::sqrt(3.0) * 2.0 / 3.0 * torqueConstant); }
+  /// the line-to-line drop of the phase current over half the terminal resistance, per motor N·m
+  double voltsPerTorque() const { return std::sqrt(3.0) * 0.5 * terminalResistance / torqueConstant; }
+  double peakJointTorque() const { return peakTorque * gearRatio; }
+  /// the EM-MOR at a joint: the bus voltage band of the motor equation cut by the peak torque
+  bool inside(double jointSpeed, double jointTorque, double bus) const {
+    const double torque = jointTorque / gearRatio, volts = jointSpeed * gearRatio / speedPerVolt() + torque * voltsPerTorque();
+    return std::abs(torque) <= 1.01 * peakTorque && std::abs(volts) <= 1.01 * bus;
+  }
+  /// corners of the region in the joint's speed-torque plane
+  std::array<std::pair<double, double>, 4> corners(double bus) const {
+    const double k = speedPerVolt() / gearRatio, margin = peakTorque * voltsPerTorque(), t = peakJointTorque();
+    return {{{k * (-bus - margin), t}, {k * (bus - margin), t}, {k * (bus + margin), -t}, {k * (-bus + margin), -t}}};
+  }
 };
 
 Policy loadPolicy(const std::string& path) {
@@ -173,7 +196,7 @@ Policy loadPolicy(const std::string& path) {
   int version;
   expect("raiway_policy");
   in >> version;
-  RSFATAL_IF(version != 2, path << ": policy file version " << version << ", not an expert's version 2")
+  RSFATAL_IF(version != 3, path << ": policy file version " << version << ", not an expert's version 3 (with bus_voltage_max); re-export it with tools/export_expert.py")
   expect("checkpoint");
   in >> p.checkpoint;
   expect("simulation_dt");
@@ -192,7 +215,8 @@ Policy loadPolicy(const std::string& path) {
   expect("effort");
   in >> p.effort;
   expect("actuator");
-  in >> p.gearRatio >> p.torqueConstant >> p.terminalResistance >> p.busVoltage;
+  in >> p.gearRatio >> p.torqueConstant >> p.terminalResistance >> p.busVoltageMin >> p.busVoltageMax;
+  RSFATAL_IF(!(p.busVoltageMax >= p.busVoltageMin), path << ": bus_voltage_max " << p.busVoltageMax << " is below bus_voltage_min " << p.busVoltageMin)
   expect("material");
   in >> p.friction >> p.restitution >> p.restitutionThreshold;
   expect("goal");
@@ -519,7 +543,8 @@ class RaiwayDemo {
     motor.torqueConstant = 2.0 / std::sqrt(3.0) * p.torqueConstant;
     motor.velocityConstant = 1.0 / motor.torqueConstant;
     motor.resistance = p.terminalResistance;
-    motor.busVoltage = p.busVoltage;
+    /// training's test mode keeps the lowest bus voltage it draws episodes from
+    motor.busVoltage = p.busVoltageMin;
     motor.peakTorque = p.effort / p.gearRatio;
     std::vector<raisim::ActuatorDefinition> actuators;
     const auto& joints = robot_->getMovableJointNames();

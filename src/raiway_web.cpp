@@ -106,41 +106,20 @@ void plotJoint(const char* title, const JointHistory& h, int row, ImU32 color, c
   ImGui::EndGroup();
 }
 
-/// TQ RoboDrive ILM 115x25 (star-serial) behind Raiway's 7.15:1 reducer, on the 16s pack's 57-65 V bus
-struct Motor {
-  double torqueConstant = 0.281, terminalResistance = 0.14, peakTorque = 12.7, gearRatio = 7.15, busLow = 57.0, busHigh = 65.0;
-  /// field-oriented control reaches a line-to-line peak of the bus voltage, sqrt(3) x the (2/3) kt phase back-EMF
-  double speedPerVolt() const { return 1.0 / (std::sqrt(3.0) * 2.0 / 3.0 * torqueConstant); }
-  /// the line-to-line drop of the phase current over half the terminal resistance, per motor N·m
-  double voltsPerTorque() const { return std::sqrt(3.0) * 0.5 * terminalResistance / torqueConstant; }
-  double peakJointTorque() const { return peakTorque * gearRatio; }
-  /// the EM-MOR at a joint: the bus voltage band of the motor equation cut by the peak torque
-  bool inside(double jointSpeed, double jointTorque, double bus) const {
-    const double torque = jointTorque / gearRatio, volts = jointSpeed * gearRatio / speedPerVolt() + torque * voltsPerTorque();
-    return std::abs(torque) <= 1.01 * peakTorque && std::abs(volts) <= 1.01 * bus;
-  }
-  /// corners of the region in the joint's speed-torque plane
-  std::array<std::pair<double, double>, 4> corners(double bus) const {
-    const double k = speedPerVolt() / gearRatio, margin = peakTorque * voltsPerTorque(), t = peakJointTorque();
-    return {{{k * (-bus - margin), t}, {k * (bus - margin), t}, {k * (bus + margin), -t}, {k * (-bus + margin), -t}}};
-  }
-};
-const Motor kMotor;
-
-/// One joint pair's requested torque against its motors' EM-MOR: the expert's actuators clip the applied torque to their own region, so only the request shows what the motors could not give.
-void plotRegion(const char* title, const JointHistory& h, int joint, ImU32 color, float width) {
+/// One joint pair's requested torque against the running expert's EM-MOR: the expert's actuators clip the applied torque to their own region, so only the request shows what the motors could not give.
+void plotRegion(const char* title, const JointHistory& h, int joint, ImU32 color, float width, const Motor& motor) {
   const int requested = 2 * kJoints + joint;
   const int window = std::min(h.count, int(std::lround(kRegionSeconds / kPlotSeconds * h.length)));
   const int first = h.count - window;
   int outside = 0;
   for (int side = 0; side < 2; side++)
-    for (int k = first; k < h.count; k++) outside += !kMotor.inside(h.at(joint + 3 * side, k), h.at(requested + 3 * side, k), kMotor.busLow);
+    for (int k = first; k < h.count; k++) outside += !motor.inside(h.at(joint + 3 * side, k), h.at(requested + 3 * side, k), motor.busLow);
   ImGui::BeginGroup();
   ImGui::Text("%s  out %.0f%%", title, window ? 50.0 * outside / window : 0.0);
   const ImVec2 p = ImGui::GetCursorScreenPos();
   ImGui::Dummy(ImVec2(width, kRegionHeight));
-  const auto high = kMotor.corners(kMotor.busHigh), low = kMotor.corners(kMotor.busLow);
-  const double xRange = 1.15 * high[2].first, yRange = 1.2 * kMotor.peakJointTorque();
+  const auto high = motor.corners(motor.busHigh), low = motor.corners(motor.busLow);
+  const double xRange = 1.15 * high[2].first, yRange = 1.2 * motor.peakJointTorque();
   const auto toScreen = [&](double speed, double torque) {
     return ImVec2(p.x + 0.5f * width * (1.0f + float(std::clamp(speed / xRange, -1.0, 1.0))),
                   p.y + 0.5f * kRegionHeight * (1.0f - float(std::clamp(torque / yRange, -1.0, 1.0))));
@@ -164,7 +143,7 @@ void plotRegion(const char* title, const JointHistory& h, int joint, ImU32 color
       const double speed = h.at(joint + 3 * side, k), torque = h.at(requested + 3 * side, k);
       /// squared, so a point keeps a quarter of its alpha halfway through its kRegionSeconds
       const float life = 1.0f - float(h.count - 1 - k) / float(window);
-      const bool inside = kMotor.inside(speed, torque, kMotor.busLow);
+      const bool inside = motor.inside(speed, torque, motor.busLow);
       const int alpha = int((inside || side == 0 ? 250.0f : 125.0f) * life * life);
       const ImU32 rgb = inside ? legColor(color, side) & 0x00FFFFFF : IM_COL32(255, 60, 60, 0);
       const ImVec2 q = toScreen(speed, torque);
@@ -173,9 +152,9 @@ void plotRegion(const char* title, const JointHistory& h, int joint, ImU32 color
   char text[48];
   const float small = 0.85f * ImGui::GetFontSize();
   const ImU32 label = IM_COL32(255, 255, 255, 130);
-  std::snprintf(text, sizeof(text), "\xC2\xB1%.0f N\xC2\xB7m", kMotor.peakJointTorque());
+  std::snprintf(text, sizeof(text), "\xC2\xB1%.0f N\xC2\xB7m", motor.peakJointTorque());
   draw->AddText(ImGui::GetFont(), small, ImVec2(p.x + 3.0f, p.y + 1.0f), label, text);
-  std::snprintf(text, sizeof(text), "\xC2\xB1%.0f rad/s", kMotor.speedPerVolt() * kMotor.busLow / kMotor.gearRatio);
+  std::snprintf(text, sizeof(text), "\xC2\xB1%.0f rad/s", motor.speedPerVolt() * motor.busLow / motor.gearRatio);
   draw->AddText(ImGui::GetFont(), small, ImVec2(p.x + width - ImGui::CalcTextSize(text).x * 0.85f - 3.0f, p.y + kRegionHeight - small - 1.0f), label, text);
   ImGui::EndGroup();
 }
@@ -234,11 +213,13 @@ void drawPanel(Controls& c, const RaiwayDemo& demo, const Readout& r, const Join
     }
   }
   if (ImGui::CollapsingHeader("Motor Operating Region", ImGuiTreeNodeFlags_DefaultOpen)) {
-    ImGui::TextDisabled("requested PD torque vs ILM 115x25 x 7.15\n57 V solid, 65 V dashed, red: past 57 V, 2 s");
+    const Motor motor(demo.policy());
+    ImGui::TextDisabled("requested PD torque vs ILM 115x25 x %g at %g N\xC2\xB7m\n%g V solid, %g V dashed, red: outside the %g V region, 2 s", motor.gearRatio,
+                        motor.peakJointTorque(), motor.busLow, motor.busHigh, motor.busLow);
     const float width = (fullWidth - 2.0f * ImGui::GetStyle().ItemSpacing.x) / 3.0f;
     for (int j = 0; j < 3; j++) {
       if (j) ImGui::SameLine();
-      plotRegion(kJointGroups[j].first, h, j, kJointGroups[j].second, width);
+      plotRegion(kJointGroups[j].first, h, j, kJointGroups[j].second, width, motor);
     }
   }
   ImGui::TextDisabled("R resets. Drag to orbit the camera, wheel to zoom.");

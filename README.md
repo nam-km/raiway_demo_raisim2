@@ -30,12 +30,15 @@ other than a wheel, tilt past 60°, or a wheel 0.3 m below the floor it may run 
 read training's two-layer voxel scan without its noise: four lines along the yaw heading through the base, under the
 nominal tire centres and a third of the way in (±0.298 m and ±0.099 m, from the URDF's standing pose), and per point
 the base height over the floor along gravity and the clearance up to a ceiling; orange spheres show it once the page's
-*Height scan* box is ticked. They drive EM-MOR actuators at the 78 N·m effort and 56 V bus they trained with, on 0.65
-restitution (training's `coeff_default`; the page offers 0 to 0.65). The page also shows the command, the measured
-body velocity, the real-time factor, hip, knee and wheel velocity and torque over the last 5 s, and over the last 2 s
-the requested PD torque against the motor operating region (EM-MOR) of Raiway's actuators on the 57–65 V bus of a 16s
-pack, in red where the request lies outside it: a TQ RoboDrive ILM 115x25 (star-serial: 0.281 N·m/A, 0.14 Ω,
-12.7 N·m peak) behind a 7.15:1 reducer. The crawl expert, which lies back to pass under a slab, is not offered yet.
+*Height scan* box is ticked. They drive EM-MOR actuators at the 78 N·m effort they trained with, on the 56 V bottom
+of training's 56–63 V bus band as its test mode does, and on 0.65 restitution (training's `coeff_default`; the page
+offers 0 to 0.65). The page also shows the command, the measured body velocity, the real-time factor, hip, knee and
+wheel velocity and torque over the last 5 s, and over the last 2 s the requested PD torque against the running
+expert's operating region, built from its policy file as training builds it: a TQ RoboDrive ILM 115x25 (star-serial:
+0.281 N·m/A, 0.14 Ω) behind a 7.15:1 reducer, capped at the effort (10.9 N·m at the motor, the top of training's
+per-episode motor strength draw of 0.95–1), solid at 56 V, dashed at 63 V and red where the request lies outside the
+56 V region. The crawl expert, which lies back to pass under a slab, is not final
+and not shipped yet.
 
 ```bash
 ./build/raiway_demo --headless gap 20 1.5   # task seconds [size m]: prints each goal and fall, then the count
@@ -80,8 +83,8 @@ repository) with the robot's files preloaded, so the meshes show; pages from `lo
 (branch `raiway_perceptive_mixed_emergent`); do not edit them by hand. The script also writes a terrain policy into
 `policies/` and `policies.txt`, which this branch does not use: delete them.
 
-The experts live in `experts/<task>/policy.txt` (format 2: the command inside the observation, the
-estimator over six proprioceptive frames unless the actor was trained with `--no_est`, effort, actuator, material,
+The experts live in `experts/<task>/policy.txt` (format 3: the command inside the observation, the
+estimator over six proprioceptive frames unless the actor was trained with `--no_est`, effort, actuator with training's bus band, material,
 goal law and lie-back limits). Re-export one with the training conda env's python:
 
 ```bash
@@ -99,7 +102,7 @@ python tools/export_expert.py -w ../raisimGymForSegway/raisimGymForSegway/data/r
 The task comes from the run's cfg. `--env_cfg` names the training `cfg.yaml` (tasks block folded for the task) that
 gives the time steps, actuator, materials and goal law. Then `[TASKS="jumpup gap jumpdown"] tools/parity.sh <training repo> <data dir> [env cfg] [python]` (the training repo at
 the runs' commit, e.g. a worktree of d76f541d; the data dir holds the runs named on each file's `checkpoint` line, for
-jumpup, gap and jumpdown `raisimGymForSegway/data/raiway_parkour_crawl`, for crawl its `archive_with_est`) rolls each exported expert out in the training env
+jumpup, gap and jumpdown `raisimGymForSegway/data/raiway_parkour_crawl`) rolls each exported expert out in the training env
 through its python module, with every randomization and neighbouring level off. It replays the states through the
 demo's controller and fails if the normalized observation, estimate (with an estimator) or action differ by more than
 1e-3. It also prints how far the demo's own physics drifts from training's.

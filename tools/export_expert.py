@@ -19,7 +19,7 @@ from ruamel.yaml import YAML
 
 DEMO = os.path.realpath(os.path.join(os.path.dirname(__file__), ".."))
 OUT = os.path.join(DEMO, "rsc/raiway")
-TASKS = ("jumpup", "gap", "jumpdown", "crawl")
+TASKS = ("jumpup", "gap", "jumpdown")
 PROPRIO, LINE, LINES, COMMAND, EST_OUT = 28, 53, 4, 2, 4
 
 
@@ -147,13 +147,14 @@ def main():
     policy_dir = os.path.join(args.out, "experts", task)
     os.makedirs(policy_dir, exist_ok=True)
     with open(os.path.join(policy_dir, "policy.txt"), "w") as out:
-        out.write("raiway_policy 2\n")
+        out.write("raiway_policy 3\n")
         out.write("checkpoint %s/%s\n" % (os.path.basename(run_dir), fname))
         out.write("simulation_dt %s\ncontrol_dt %s\n" % (env["simulation_dt"], env["control_dt"]))
         out.write("ob_dim %d\nscan_type 4\nest_dim %d\n" % (ob_dim, est_dim))
         out.write("task %s\n" % task)
         out.write("effort %s\n" % effort)
-        out.write("actuator %s %s %s %s\n" % (act["gear_ratio"], act["torque_constant"], act["terminal_resistance"], act["bus_voltage_min"]))
+        out.write("actuator %s %s %s %s %s\n" % (act["gear_ratio"], act["torque_constant"], act["terminal_resistance"], act["bus_voltage_min"],
+                                                 act["bus_voltage_max"]))
         out.write("material 0.8 %s %s\n" % (res["coeff_default"], res["threshold_default"]))
         out.write("goal %s %s %s %s %s %s %s\n" % (goal["ref_horizon"], goal["yaw_gain"], goal["max_yaw_rate"], goal["arrive_radius"],
                                                    goal["arrive_exit_radius"], goal["test_ahead"], goal["test_speed"]))
