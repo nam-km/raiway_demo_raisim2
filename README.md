@@ -89,11 +89,11 @@ python tools/export_expert.py -w <RUN>/full_N.pt                         # a run
 python tools/export_expert.py -w <WARM>/full_N.pt --env_cfg <cfg.yaml>   # a checkpoint whose cfg predates the env, e.g. warm_gap
 ```
 
-jumpup, gap and jumpdown are the `--no_est` runs (actor input 454) of `raiway_parkour_crawl` d76f541d; gap is an
-intermediate checkpoint of a run still training. Swap in its final one with:
+jumpup, gap and jumpdown are the `--no_est` runs (actor input 454) of `raiway_parkour_crawl` d76f541d: jumpup
+full_16000, gap full_10500 (the best of 9000–11000 over the training widths) and jumpdown full_5000. A run is exported with:
 
 ```bash
-python tools/export_expert.py -w ../raisimGymForSegway/raisimGymForSegway/data/raiway_parkour_crawl/2026-12-05-09-08-14-6006-gap-no_est/full_18000.pt
+python tools/export_expert.py -w ../raisimGymForSegway/raisimGymForSegway/data/raiway_parkour_crawl/2026-12-05-09-08-14-6006-gap-no_est/full_10500.pt
 ```
 
 The task comes from the run's cfg. `--env_cfg` names the training `cfg.yaml` (tasks block folded for the task) that
