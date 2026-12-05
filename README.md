@@ -19,21 +19,13 @@ that expert's training course without neighbouring levels: the near floor, an ed
 spawns 0.5–2.5 m before it), the obstacle and the far floor; a gap is a pit 1.5 m deep. The size slider sets the
 obstacle in metres over training's range, difficulty r from 0 to the run's `course.ceiling_cap`: box height r
 (0–1 m), gap width 0.05 + 1.6 r (0.05–3.25 m), drop height r (0–1 m). The page also takes it from the URL, e.g.
-`?scene=jumpup&h=0.4`, `?scene=gap&w=1.2`, `?scene=jumpdown&h=0.6`, and the command mode with `&mode=velocity`.
+`?scene=jumpup&h=0.4`, `?scene=gap&w=1.2`, `?scene=jumpdown&h=0.6`.
 
-The actor's command is training's 2-d (v_x, yaw rate). The *Command* choice gives it two ways:
+The expert follows training's goal command toward a goal 1 m past the obstacle (green sphere): its velocity (at most
+1 m/s) slows inside 1 m of the goal and its yaw rate turns toward it. Reaching the goal with both wheels down restarts
+the scene after 2 s, as does no goal within 10 s.
 
-- **goal** (default): training's goal law toward a goal 1 m past the obstacle (green sphere): its velocity (at most
-  1 m/s) slows inside 1 m of the goal and its yaw rate turns toward it. Reaching the goal with both wheels down
-  restarts the scene after 2 s, as does no goal within 10 s.
-- **velocity**: the panel's sliders, or held ↑/↓ or W/S at the key forward speed and ←/→ or A/D at the key yaw rate,
-  are the command. The ranges are the bounds of training's commands: its goal law caps the speed per episode at
-  U(`goal.speed_min` 1, `speed_max` 2) m/s, so v_x within ±2 m/s (negative only when backing onto an overshot goal,
-  which is rare), and clips the yaw rate to `max_yaw_rate` 1 rad/s. The keys default to 1 m/s and 1 rad/s. Training
-  does not track the command from `goal.free_zone` (1 m, the gap's 2 m) before the edge until 0.5 s after the
-  crossing, where the expert sets its own speed. The scene restarts when the robot drives off the course.
-
-Either way a fall restarts after 1 s, as do R, *Reset* and a new size, scene or mode. A fall is contact with anything
+A fall restarts after 1 s, as do R, *Reset* and a new size or scene. A fall is contact with anything
 other than a wheel, tilt past 60°, or a wheel 0.3 m below the floor it may run on (training's pit fall). The experts
 read training's two-layer voxel scan without its noise: four lines along the yaw heading through the base, under the
 nominal tire centres and a third of the way in (±0.298 m and ±0.099 m, from the URDF's standing pose), and per point
@@ -46,8 +38,7 @@ pack, in red where the request lies outside it: a TQ RoboDrive ILM 115x25 (star-
 12.7 N·m peak) behind a 7.15:1 reducer. The crawl expert, which lies back to pass under a slab, is not offered yet.
 
 ```bash
-./build/raiway_demo --headless gap 20 1.5               # task seconds [size m]: goal mode, prints each goal and fall, then the count
-./build/raiway_demo --headless-velocity gap 20 1.5 1.0  # task seconds [size m] [vx m/s]: drives straight at vx (default 1 m/s)
+./build/raiway_demo --headless gap 20 1.5   # task seconds [size m]: prints each goal and fall, then the count
 ```
 
 ## Browser page
