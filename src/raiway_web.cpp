@@ -185,7 +185,7 @@ void drawPanel(Controls& c, const RaiwayDemo& demo, const Readout& r, const Join
 #if defined(__EMSCRIPTEN__)
   if (ImGui::Button("Terrain page")) emscripten_run_script("window.location.href = '../'");
 #endif
-  ImGui::Combo("Scene", &c.scene, "jumpup\0gap\0jumpdown\0");
+  ImGui::Combo("Scene", &c.scene, "jumpup\0gap\0jumpdown\0crawl\0");
   const ObstacleKind& kind = obstacleKind(kSceneTasks[c.scene]);
   ImGui::SliderFloat(sizeLabel(kind).c_str(), &c.sizeSlider[c.scene], float(kind.minSize()), float(kind.maxSize()), "%.2f", ImGuiSliderFlags_AlwaysClamp);
   if (ImGui::IsItemDeactivatedAfterEdit()) c.size[c.scene] = c.sizeSlider[c.scene];
@@ -277,11 +277,11 @@ int main() {
     controls.size = controls.sizeSlider;
     Controls applied = controls;
 #if defined(__EMSCRIPTEN__)
-    /// ?scene=jumpup&h=0.4, ?scene=gap&w=1.2 or ?scene=jumpdown&h=0.5 links straight to an expert's obstacle of that size in metres
+    /// ?scene=jumpup&h=0.4, ?scene=gap&w=1.2, ?scene=jumpdown&h=0.5 or ?scene=crawl&h=0.9 links straight to an expert's obstacle of that size in metres
     const std::string query = emscripten_run_script_string("location.search");
     if (const auto scene = queryValue(query, "scene")) {
       const auto it = std::find(kSceneTasks.begin(), kSceneTasks.end(), *scene);
-      if (it == kSceneTasks.end()) std::cout << "no scene " << *scene << ": jumpup, gap or jumpdown" << std::endl;
+      if (it == kSceneTasks.end()) std::cout << "no scene " << *scene << ": jumpup, gap, jumpdown or crawl" << std::endl;
       else {
         const int k = int(it - kSceneTasks.begin());
         const ObstacleKind& kind = obstacleKind(*it);

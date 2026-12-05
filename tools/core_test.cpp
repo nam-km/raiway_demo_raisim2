@@ -73,6 +73,12 @@ int main(int, char* argv[]) {
   RaiwayDemo demo(rsc, world);
   check(demo.policy().task == kSceneTasks.front(), "the demo starts on the jumpup expert");
 
+  /// Environment::setObstacle's slab bottom, clearance_max 2.1 - r (clearance_max - clearance_min 0.6), on ceiling_cap 1
+  const ObstacleKind& crawl = obstacleKind("crawl");
+  bool clearances = crawl.ceilingCap == 1.0;
+  for (double r : {0.0, 0.25, 0.5, 0.75, 1.0}) clearances &= std::abs(crawl.size(r) - (2.1 - r * (2.1 - 0.6))) < 1e-12;
+  check(clearances, "crawl: the slab clearance at difficulty r is training's 2.1 - 1.5 r m, 2.1 m at r 0 and 0.6 m at r 1");
+
   demo.setCourse(expertCourse("jumpup", 0.4));
   demo.setRestitution(0.3);
   demo.setCourse(expertCourse("jumpup", 0.6));
@@ -90,6 +96,20 @@ int main(int, char* argv[]) {
     const auto [busMin, busMax] = fileBusBand(rsc + "/experts/" + task + "/policy.txt");
     check(busMax > busMin && region.busLow == busMin && region.busHigh == busMax, task + ": the panel's bus band is the policy file's bus_voltage_min to bus_voltage_max");
   }
+
+  /// SegwayController's limitBreached_: a hip or knee within joint_limit_terminate_margin of its URDF limit is a fall
+  demo.setCourse(expertCourse("crawl", 0.9));
+  const Eigen::VectorXd standing = demo.robot()->getGeneralizedCoordinate().e();
+  const double kneeUpper = demo.robot()->getJointLimits()[6 + 1][1];
+  Eigen::VectorXd gc = standing;
+  gc[7 + 1] = kneeUpper - 0.04;
+  demo.robot()->setGeneralizedCoordinate(gc);
+  const std::string atLimit = demo.fallReason();
+  gc[7 + 1] = kneeUpper - 0.06;
+  demo.robot()->setGeneralizedCoordinate(gc);
+  const std::string clearOfLimit = demo.fallReason();
+  demo.robot()->setGeneralizedCoordinate(standing);
+  check(atLimit.find("limit") != std::string::npos && clearOfLimit.empty(), "a knee 0.04 rad from its limit is a fall, 0.06 rad is not (" + atLimit + ")");
 
   const std::string format2 = writeAsFormat2(rsc + "/experts/jumpup/policy.txt");
   bool refused = false;

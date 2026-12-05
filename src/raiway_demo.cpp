@@ -138,7 +138,7 @@ class KeyLink {
 
 /// --headless <task> <seconds> [size m]: runs one expert's obstacle and prints how each episode ended.
 int runHeadless(raisim::World& world, RaiwayDemo& demo, int argc, char* argv[]) {
-  RSFATAL_IF(argc < 4 || argc > 5, "usage: raiway_demo --headless <jumpup|gap|jumpdown> <seconds> [size m]")
+  RSFATAL_IF(argc < 4 || argc > 5, "usage: raiway_demo --headless <jumpup|gap|jumpdown|crawl> <seconds> [size m]")
   const std::string task = argv[2];
   const ObstacleKind& kind = obstacleKind(task);
   const double seconds = std::stod(argv[3]);
@@ -184,7 +184,7 @@ int main(int argc, char* argv[]) {
     else server.unlockVisualizationServerMutex();
   });
   const size_t resetSlider = server.addSlider("Reset (move to reset)", 0.0, 1.0, 0.0);
-  const size_t sceneSlider = server.addSlider("Scene (0 jumpup, 1 gap, 2 jumpdown)", 0.0, double(kSceneTasks.size() - 1), 0.0);
+  const size_t sceneSlider = server.addSlider("Scene (0 jumpup, 1 gap, 2 jumpdown, 3 crawl)", 0.0, double(kSceneTasks.size() - 1), 0.0);
   /// one size slider per expert, over its training range, in centimetres once settled
   std::vector<size_t> sizeSliders;
   std::vector<int> applied{0};

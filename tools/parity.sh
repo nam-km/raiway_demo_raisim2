@@ -11,9 +11,11 @@ source "${RAISIM2LIB_DIR:-../raisim2Lib}/raisim_env.sh" >/dev/null
 set -u
 out="$(mktemp -d)"
 status=0
-for task in ${TASKS:-jumpup gap jumpdown}; do
+for task in ${TASKS:-jumpup gap jumpdown crawl}; do
   checkpoint="$data/$(awk '$1 == "checkpoint" {print $2}' rsc/raiway/experts/$task/policy.txt)"
   args=(--train "$train" -w "$checkpoint" -o "$out/$task.txt")
+  # a crawl needs the time to drive along its slab
+  [ "$task" = crawl ] && args+=(--seconds 7)
   if [ ! -f "$(dirname "$checkpoint")/git_info.txt" ]; then
     [ -n "$env_cfg" ] || { echo "$checkpoint has no git_info.txt: name the env cfg"; exit 1; }
     args+=(--env_cfg "$env_cfg")

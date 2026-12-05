@@ -19,7 +19,7 @@ from ruamel.yaml import YAML
 
 DEMO = os.path.realpath(os.path.join(os.path.dirname(__file__), ".."))
 OUT = os.path.join(DEMO, "rsc/raiway")
-TASKS = ("jumpup", "gap", "jumpdown")
+TASKS = ("jumpup", "gap", "jumpdown", "crawl")
 PROPRIO, LINE, LINES, COMMAND, EST_OUT = 28, 53, 4, 2, 4
 
 

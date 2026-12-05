@@ -21,8 +21,8 @@ constexpr double kWheelRadius = 0.254, kTireOffset = 0.09745, kWheelHalfWidth = 
 constexpr int kJoints = 6, kObHead = 28;
 constexpr int kEstLen = 4, kEstStride = 2;
 constexpr double kFallHoldTime = 1.0;
-/// raiway_parkour_experts's experts, read from rsc/raiway/experts/<task>/policy.txt; the crawl expert is not final and not shipped
-const std::vector<std::string> kExpertTasks{"jumpup", "gap", "jumpdown"};
+/// raiway_parkour_experts's experts, one per obstacle kind, read from rsc/raiway/experts/<task>/policy.txt
+const std::vector<std::string> kExpertTasks{"jumpup", "gap", "jumpdown", "crawl"};
 /// the experts' scan (SegwayController.hpp): 4 lines x 53 points from 1 m behind to 3 m ahead of the base, along its yaw heading
 constexpr int kLinePoints = 53, kScanLines = 4, kExpertScan = kLinePoints * kScanLines;
 constexpr double kLineBack = 1.0, kLineFront = 3.0, kScanClip = 2.0;
@@ -30,7 +30,9 @@ constexpr double kLineBack = 1.0, kLineFront = 3.0, kScanClip = 2.0;
 constexpr double kCourseRestartTime = 2.0, kCourseTimeout = 10.0;
 /// cfg.yaml's jump.pit_fall_depth: a wheel bottom this far below the lowest floor it may run on has fallen into a pit
 constexpr double kPitFallDepth = 0.3;
-/// the scenes start at training difficulty r = 0.4: a 0.4 m step up, a 0.69 m gap, a 0.4 m step down
+/// cfg.yaml's jump.joint_limit_terminate_margin: a hip or knee this close to its URDF limit has fallen
+constexpr double kJointLimitFallMargin = 0.05;
+/// the scenes start at training difficulty r = 0.4: a 0.4 m step up, a 0.69 m gap, a 0.4 m step down, a slab 1.5 m up
 constexpr double kSceneDifficulty = 0.4;
 
 /// An expert's obstacle as its run's cfg.yaml course block sizes it at difficulty r, sizeAt0 + sizePerR r metres for r from 0 to ceiling_cap.
@@ -41,11 +43,11 @@ struct ObstacleKind {
   double minSize() const { return std::min(size(0.0), size(ceilingCap)); }
   double maxSize() const { return std::max(size(0.0), size(ceilingCap)); }
 };
-/// step_scale 1, width_min 0.05 + width_scale 1.6 r, clearance_max 1.3 - (1.3 - clearance_min 0.6) r; ceiling_cap 2 for the gap, 1 for the others
+/// step_scale 1, width_min 0.05 + width_scale 1.6 r, clearance_max 2.1 - (2.1 - clearance_min 0.6) r; ceiling_cap 2 for the gap, 1 for the others
 const std::vector<ObstacleKind> kObstacleKinds{{"jumpup", "box height", 0.0, 1.0, 1.0}, {"gap", "gap width", 0.05, 1.6, 2.0},
-                                               {"jumpdown", "drop height", 0.0, 1.0, 1.0}, {"crawl", "slab clearance", 1.3, -0.7, 1.0}};
-/// the experts a scene offers; crawl is left out for now
-const std::vector<std::string> kSceneTasks{"jumpup", "gap", "jumpdown"};
+                                               {"jumpdown", "drop height", 0.0, 1.0, 1.0}, {"crawl", "slab clearance", 2.1, -1.5, 1.0}};
+/// the experts a scene offers
+const std::vector<std::string> kSceneTasks{"jumpup", "gap", "jumpdown", "crawl"};
 
 const ObstacleKind& obstacleKind(const std::string& task) {
   const auto it = std::find_if(kObstacleKinds.begin(), kObstacleKinds.end(), [&](const ObstacleKind& k) { return k.task == task; });
@@ -85,7 +87,7 @@ Course expertCourse(const std::string& task, double size) {
   const ObstacleKind& kind = obstacleKind(task);
   RSFATAL_IF(size < kind.minSize() - 1e-6 || size > kind.maxSize() + 1e-6, task << ": a " << kind.quantity << " of " << size << " m is outside training's "
                                                                                << kind.minSize() << " to " << kind.maxSize() << " m")
-  /// the spawn distance is the middle of training's 0.5 to 2.5 m; the far floor holds the goal 1 m past the obstacle and the scan's 3 m beyond it
+  /// the spawn distance and slab length are the middles of training's 0.5 to 2.5 m and 0.5 to 2 m; the far floor holds the goal 1 m past the obstacle and the scan's 3 m beyond it
   const double spawnDistance = 1.5, behind = 3.0, farLength = 5.0, pitDepth = 1.5, slabTop = 3.0, slabLength = 1.25;
   Course c;
   c.x0 = c.startX - behind;
@@ -459,7 +461,7 @@ class RaiwayDemo {
   /// A wheel is the only body that may touch the floor, and a slab may be grazed, as in training.
   bool fallen() const { return !fallReason().empty(); }
 
-  /// what ended the run: a body's contact, a wheel in a pit, or the tilt; empty while the robot stands
+  /// what ended the run: a body's contact, a leg joint at its limit, a wheel in a pit, or the tilt; empty while the robot stands
   std::string fallReason() const {
     for (const auto& contact : robot_->getContacts()) {
       if (contact.skip()) continue;
@@ -467,6 +469,11 @@ class RaiwayDemo {
       const bool wheel = std::find(wheelBodies_.begin(), wheelBodies_.end(), body) != wheelBodies_.end();
       const bool slab = std::find(slabs_.begin(), slabs_.end(), contact.getPairObjectIndex()) != slabs_.end();
       if (contact.isSelfCollision() || (!wheel && !slab)) return robot_->getBodyNames()[body] + (contact.isSelfCollision() ? " self-collision" : " contact");
+    }
+    const Eigen::VectorXd& q = robot_->getGeneralizedCoordinate().e();
+    for (int j : {0, 1, 3, 4}) {
+      const auto& limit = robot_->getJointLimits()[6 + j];
+      if (std::min(q[7 + j] - limit[0], limit[1] - q[7 + j]) < kJointLimitFallMargin) return robot_->getMovableJointNames()[1 + j] + " at its limit";
     }
     /// SegwayController's pit fall: past the obstacle the floor is the landing, before it the lower of the landing and the near floor
     const auto& o = course_.obstacles[obstacle_];
