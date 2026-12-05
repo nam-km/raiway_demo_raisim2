@@ -28,6 +28,8 @@ constexpr int kLinePoints = 53, kScanLines = 4, kExpertScan = kLinePoints * kSca
 constexpr double kLineBack = 1.0, kLineFront = 3.0, kScanClip = 2.0;
 /// a finished course restarts after this, and one whose goal is not reached in kCourseTimeout
 constexpr double kCourseRestartTime = 2.0, kCourseTimeout = 10.0;
+/// cfg.yaml goal.speed_min and speed_max: training draws the goal law's speed cap from them, which bounds its v_x by ±kTrainedSpeedMax
+constexpr double kTrainedSpeedMin = 1.0, kTrainedSpeedMax = 2.0;
 /// cfg.yaml's jump.pit_fall_depth: a wheel bottom this far below the lowest floor it may run on has fallen into a pit
 constexpr double kPitFallDepth = 0.3;
 /// the scenes start at training difficulty r = 0.4: a 0.4 m step up, a 0.69 m gap, a 0.4 m step down
@@ -46,6 +48,9 @@ const std::vector<ObstacleKind> kObstacleKinds{{"jumpup", "box height", 0.0, 1.0
                                                {"jumpdown", "drop height", 0.0, 1.0, 1.0}, {"crawl", "slab clearance", 1.3, -0.7, 1.0}};
 /// the experts a scene offers; crawl is left out for now
 const std::vector<std::string> kSceneTasks{"jumpup", "gap", "jumpdown"};
+/// goal: the expert follows training's goal law toward a goal past its obstacle; velocity: the user's (v_x, yaw rate) is its command
+enum class CommandMode { kGoal, kVelocity };
+const std::vector<std::string> kCommandModes{"goal", "velocity"};
 
 const ObstacleKind& obstacleKind(const std::string& task) {
   const auto it = std::find_if(kObstacleKinds.begin(), kObstacleKinds.end(), [&](const ObstacleKind& k) { return k.task == task; });
@@ -241,7 +246,7 @@ std::vector<Policy> loadExperts(const std::string& rsc) {
 enum class EpisodeEnd { kFall, kLeftMap, kFinish, kTimeout };
 
 /// The robot, its course and the controller the training environment runs: observation, policy, PD torques, resets.
-/// The expert of the obstacle ahead follows a goal past it.
+/// The expert of the obstacle ahead follows a goal past it, or in velocity mode the user's command.
 class RaiwayDemo {
  public:
   /// lockWorld(true/false) brackets every change to the world's objects, for a server streaming it from another thread
@@ -278,6 +283,7 @@ class RaiwayDemo {
   const Course& course() const { return course_; }
   const Eigen::Vector2d& goal() const { return goal_; }
   const Eigen::Vector3d& command() const { return command_; }
+  CommandMode commandMode() const { return mode_; }
   /// no material pair is defined, so every contact takes the default material, as training's does with its randomization off
   void setRestitution(double restitution) { world_.setDefaultMaterial(friction_, restitution, restitutionThreshold_); restitution_ = restitution; }
   double restitution() const { return restitution_; }
@@ -302,6 +308,11 @@ class RaiwayDemo {
 
   /// the experts' scan lines per side, outer first: under the nominal tire centre, then a third of the way in
   const std::array<double, 2>& scanLineY() const { return lineY_; }
+
+  void setCommandMode(CommandMode mode) {
+    mode_ = mode;
+    reset();
+  }
 
   /// Boxes as training's course is built from, a slab over the crawl's floor; the robot starts before obstacle `first`.
   void setCourse(Course course, int first = 0) {
@@ -350,6 +361,7 @@ class RaiwayDemo {
     robot_->setGeneralizedForce(Eigen::VectorXd::Zero(gvDim_));
     unlock();
     fallTime_ = finishTime_ = -1.0;
+    passed_ = false;
     episodeStart_ = world_.getWorldTime();
     startObstacle(firstObstacle_);
   }
@@ -375,11 +387,12 @@ class RaiwayDemo {
     updateState();
   }
 
-  /// One control step: observe, run the policy and set the PD targets the next substeps track. The expert follows its goal and ignores vx and wz.
-  void control(double, double) {
+  /// One control step: observe, run the policy and set the PD targets the next substeps track. In goal mode the expert follows its goal and ignores vx and wz.
+  void control(double vx, double wz) {
     const Policy& p = policy();
     updateState();
-    updateGoalCommand();
+    if (mode_ == CommandMode::kGoal) updateGoalCommand();
+    else command_ << vx, 0.0, wz;
     const Eigen::VectorXd ob = observe();
     actorInput_.resize(p.obDim + p.estDim);
     actorInput_.head(p.obDim) = (ob - p.obMean).cwiseQuotient(p.obStd);
@@ -407,7 +420,7 @@ class RaiwayDemo {
     robot_->setGeneralizedForce(Eigen::VectorXd::Zero(gvDim_));
   }
 
-  /// After a control step: hands the course on to the next expert, and resets a robot that fell (held a moment so the fall is visible), left the map, finished the course or did not in kCourseTimeout.
+  /// After a control step: hands the course on to the next expert, and resets a robot that fell (held a moment so the fall is visible) or left the map; in goal mode also one that finished the course or did not in kCourseTimeout.
   bool checkEpisode() {
     updateState();
     const double t = world_.getWorldTime();
@@ -418,7 +431,7 @@ class RaiwayDemo {
     if (fallTime_ < 0.0) passObstacles(t);
     const bool outside = gc_[0] < course_.x0 + 0.5 || gc_[0] > course_.levels.back().x1 - 0.5 || std::abs(gc_[1]) > course_.halfWidth - 0.5;
     const bool finished = finishTime_ >= 0.0 && t - finishTime_ >= kCourseRestartTime;
-    const bool timedOut = fallTime_ < 0.0 && finishTime_ < 0.0 && t - episodeStart_ >= kCourseTimeout;
+    const bool timedOut = mode_ == CommandMode::kGoal && fallTime_ < 0.0 && finishTime_ < 0.0 && t - episodeStart_ >= kCourseTimeout;
     if (outside || finished || timedOut || (fallTime_ >= 0.0 && t - fallTime_ >= kFallHoldTime)) {
       lastEnd_ = fallTime_ >= 0.0 ? EpisodeEnd::kFall : finished ? EpisodeEnd::kFinish : outside ? EpisodeEnd::kLeftMap : EpisodeEnd::kTimeout;
       if (lastEnd_ == EpisodeEnd::kLeftMap) std::cout << "left the map at t " << t << " s, x " << gc_[0] << " m, y " << gc_[1] << " m" << std::endl;
@@ -431,6 +444,8 @@ class RaiwayDemo {
 
   bool lastResetWasFall() const { return lastEnd_ == EpisodeEnd::kFall; }
   EpisodeEnd lastEpisodeEnd() const { return lastEnd_; }
+  /// this episode got past the last obstacle's goal line with both wheels down; in velocity mode the goal marks only that line
+  bool passed() const { return passed_; }
 
   /// A wheel is the only body that may touch the floor, and a slab may be grazed, as in training.
   bool fallen() const { return !fallReason().empty(); }
@@ -569,16 +584,19 @@ class RaiwayDemo {
     return touching[0] && touching[1];
   }
 
-  /// The expert hands over once its goal is reached with both wheels down and the robot standing (a lying-back expert must be upright again); the last goal finishes the course.
+  /// The expert hands over once its goal is reached with both wheels down and the robot standing (a lying-back expert must be upright again); past the last goal the course is passed, which in goal mode finishes it.
   void passObstacles(double t) {
     const Policy& p = policy();
     const bool upright = !p.lieBack || baseRot_(2, 2) > p.uprightMin;
-    if (finishTime_ >= 0.0 || axleMid_[0] < goal_[0] - p.arriveRadius || !upright || !wheelsOnGround()) return;
+    if (passed_ || axleMid_[0] < goal_[0] - p.arriveRadius || !upright || !wheelsOnGround()) return;
     std::cout << "passed the " << p.task << " obstacle at t " << t << " s, axle at x " << axleMid_[0] << " m, z " << axleMid_[2] << " m" << std::endl;
     if (obstacle_ + 1 < int(course_.obstacles.size())) startObstacle(obstacle_ + 1);
     else {
-      finishTime_ = t;
-      std::cout << "course finished at t " << t << " s" << std::endl;
+      passed_ = true;
+      if (mode_ == CommandMode::kGoal) {
+        finishTime_ = t;
+        std::cout << "course finished at t " << t << " s" << std::endl;
+      }
     }
   }
 
@@ -652,6 +670,7 @@ class RaiwayDemo {
   std::function<void(bool)> lockWorld_;
   std::vector<Policy> experts_;
   int expertIndex_ = 0, obstacle_ = 0, firstObstacle_ = 0;
+  CommandMode mode_ = CommandMode::kGoal;
   raisim::ArticulatedSystem* robot_ = nullptr;
   Course course_;
   std::vector<raisim::Object*> terrainObjects_;
@@ -666,7 +685,7 @@ class RaiwayDemo {
   Eigen::Vector3d command_ = Eigen::Vector3d::Zero();
   Eigen::Vector3d axleMid_ = Eigen::Vector3d::Zero();
   Eigen::Vector2d goal_ = Eigen::Vector2d::Zero();
-  bool goalArrived_ = false;
+  bool goalArrived_ = false, passed_ = false;
   std::vector<Eigen::Vector3d> scanPoints_;
   Eigen::MatrixXd history_;
   bool historyInit_ = false;
