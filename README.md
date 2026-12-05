@@ -7,9 +7,9 @@ same controller code:
 
 - **Browser page** — RaiSim and the experts compiled to WebAssembly, nothing to install:
   <https://nam-km.github.io/raiway_demo_raisim2/voxel_expert/> (recent Chrome or Edge; on Linux enable
-  `chrome://flags/#enable-unsafe-webgpu` and `#enable-vulkan`). Its *Terrain page* button goes to the main page,
-  <https://nam-km.github.io/raiway_demo_raisim2/>, where the perceptive policy drives over stairs, steps, holes and
-  hurdles.
+  `chrome://flags/#enable-unsafe-webgpu` and `#enable-vulkan`). Its *Terrain page* button, atop the panel, goes to
+  the main page, <https://nam-km.github.io/raiway_demo_raisim2/>, where the perceptive policy drives over stairs,
+  steps, holes and hurdles.
 - **Native server** — a `RaisimServer` program viewed with `rayrai_tcp_viewer` or the RaiSim browser viewer.
 
 ## Scenes

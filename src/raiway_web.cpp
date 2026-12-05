@@ -205,6 +205,9 @@ void drawPanel(Controls& c, const RaiwayDemo& demo, const Readout& r, const Join
   ImGui::SetNextWindowPos(ImVec2(12, 12), ImGuiCond_FirstUseEver);
   ImGui::SetNextWindowBgAlpha(0.85f);
   ImGui::Begin("Raiway", nullptr, ImGuiWindowFlags_AlwaysAutoResize);
+#if defined(__EMSCRIPTEN__)
+  if (ImGui::Button("Terrain page")) emscripten_run_script("window.location.href = '../'");
+#endif
   ImGui::Combo("Scene", &c.scene, "jumpup\0gap\0jumpdown\0");
   ImGui::Combo("Command", &c.mode, "goal\0velocity\0");
   const ObstacleKind& kind = obstacleKind(kSceneTasks[c.scene]);
@@ -253,9 +256,6 @@ void drawPanel(Controls& c, const RaiwayDemo& demo, const Readout& r, const Join
   }
   ImGui::TextDisabled(velocity ? "Hold arrows or W/A/S/D to drive, R resets.\nDrag to orbit the camera, wheel to zoom."
                               : "R resets. Drag to orbit the camera, wheel to zoom.");
-#if defined(__EMSCRIPTEN__)
-  if (ImGui::Button("Terrain page")) emscripten_run_script("window.location.href = '../'");
-#endif
   ImGui::End();
 }
 
