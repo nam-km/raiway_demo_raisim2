@@ -48,3 +48,8 @@ if(X11_FOUND)
     target_link_libraries(raiway_demo PRIVATE X11::X11)
 endif()
 target_compile_options(raiway_demo PRIVATE $<$<CONFIG:Release>:-O3>)
+
+# controller checks that need no training env
+add_executable(raiway_core_test tools/core_test.cpp)
+target_include_directories(raiway_core_test PRIVATE src "${RAISIM2LIB_DIR}/examples/include")
+target_link_libraries(raiway_core_test PRIVATE raisim::raisim pthread)
