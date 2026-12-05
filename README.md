@@ -1,6 +1,6 @@
 # Raiway demo on RaiSim2
 
-The Raiway wheel-legged robot's parkour experts, trained in RaiSim2 (`raisimGymForSegway`, `raiway_parkour_crawl`),
+The Raiway wheel-legged robot's parkour experts, trained in RaiSim2 (`raisimGymForSegway`, `raiway_parkour_experts`),
 running on RaiSim2 itself with the training physics, contacts and voxel scan. Each expert crosses one obstacle:
 *jumpup* steps up onto a box, *gap* jumps a gap, *jumpdown* steps down off a box. It comes in two forms built from the
 same controller code:
@@ -88,21 +88,21 @@ estimator over six proprioceptive frames unless the actor was trained with `--no
 goal law and lie-back limits). Re-export one with the training conda env's python:
 
 ```bash
-python tools/export_expert.py -w <RUN>/full_N.pt                         # a run of raiway_parkour_crawl (has git_info.txt)
+python tools/export_expert.py -w <RUN>/full_N.pt                         # a run of raiway_parkour_experts (has git_info.txt)
 python tools/export_expert.py -w <WARM>/full_N.pt --env_cfg <cfg.yaml>   # a checkpoint whose cfg predates the env, e.g. warm_gap
 ```
 
-jumpup, gap and jumpdown are the `--no_est` runs (actor input 454) of `raiway_parkour_crawl` d76f541d: jumpup
+jumpup, gap and jumpdown are the `--no_est` runs (actor input 454) of `raiway_parkour_experts` d76f541d: jumpup
 full_16000, gap full_10500 (the best of 9000–11000 over the training widths) and jumpdown full_5000. A run is exported with:
 
 ```bash
-python tools/export_expert.py -w ../raisimGymForSegway/raisimGymForSegway/data/raiway_parkour_crawl/2026-12-05-09-08-14-6006-gap-no_est/full_10500.pt
+python tools/export_expert.py -w ../raisimGymForSegway/raisimGymForSegway/data/raiway_parkour_experts/2026-12-05-6006-gap-no_est/full_10500.pt
 ```
 
 The task comes from the run's cfg. `--env_cfg` names the training `cfg.yaml` (tasks block folded for the task) that
 gives the time steps, actuator, materials and goal law. Then `[TASKS="jumpup gap jumpdown"] tools/parity.sh <training repo> <data dir> [env cfg] [python]` (the training repo at
 the runs' commit, e.g. a worktree of d76f541d; the data dir holds the runs named on each file's `checkpoint` line, for
-jumpup, gap and jumpdown `raisimGymForSegway/data/raiway_parkour_crawl`) rolls each exported expert out in the training env
+jumpup, gap and jumpdown `raisimGymForSegway/data/raiway_parkour_experts`) rolls each exported expert out in the training env
 through its python module, with every randomization and neighbouring level off. It replays the states through the
 demo's controller and fails if the normalized observation, estimate (with an estimator) or action differ by more than
 1e-3. It also prints how far the demo's own physics drifts from training's.

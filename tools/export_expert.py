@@ -1,4 +1,4 @@
-"""Export a raiway_parkour_crawl expert checkpoint to rsc/raiway/experts/<task>/policy.txt for the demo's parkour course.
+"""Export a raiway_parkour_experts expert checkpoint to rsc/raiway/experts/<task>/policy.txt for the demo's parkour course.
 
     python tools/export_expert.py -w <RUN>/full_N.pt [--env_cfg <cfg.yaml>]
 

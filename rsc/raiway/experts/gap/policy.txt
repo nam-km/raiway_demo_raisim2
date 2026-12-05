@@ -1,5 +1,5 @@
 raiway_policy 3
-checkpoint 2026-12-05-09-08-14-6006-gap-no_est/full_10500.pt
+checkpoint 2026-12-05-6006-gap-no_est/full_10500.pt
 simulation_dt 0.0025
 control_dt 0.01
 ob_dim 454

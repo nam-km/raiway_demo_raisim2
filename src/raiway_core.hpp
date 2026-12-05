@@ -21,7 +21,7 @@ constexpr double kWheelRadius = 0.254, kTireOffset = 0.09745, kWheelHalfWidth = 
 constexpr int kJoints = 6, kObHead = 28;
 constexpr int kEstLen = 4, kEstStride = 2;
 constexpr double kFallHoldTime = 1.0;
-/// raiway_parkour_crawl's experts, read from rsc/raiway/experts/<task>/policy.txt; the crawl expert is not final and not shipped
+/// raiway_parkour_experts's experts, read from rsc/raiway/experts/<task>/policy.txt; the crawl expert is not final and not shipped
 const std::vector<std::string> kExpertTasks{"jumpup", "gap", "jumpdown"};
 /// the experts' scan (SegwayController.hpp): 4 lines x 53 points from 1 m behind to 3 m ahead of the base, along its yaw heading
 constexpr int kLinePoints = 53, kScanLines = 4, kExpertScan = kLinePoints * kScanLines;

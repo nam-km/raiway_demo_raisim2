@@ -1,5 +1,5 @@
 raiway_policy 3
-checkpoint 2026-12-04-21-37-45-6006-jumpup-no_est/full_16000.pt
+checkpoint 2026-12-04-6006-jumpup-no_est/full_16000.pt
 simulation_dt 0.0025
 control_dt 0.01
 ob_dim 454
