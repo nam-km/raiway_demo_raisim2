@@ -1,6 +1,5 @@
-// Raiway in the browser: RaiSim and the policy run in WebAssembly on the page and Rayrai draws them on its canvas.
-// The panel and held arrow/WASD keys give the velocity command; the panel also chooses terrain, level and policy,
-// or one parkour expert's obstacle and its size, where the expert follows a goal past it.
+// Raiway in the browser: RaiSim and a parkour expert run in WebAssembly on the page and Rayrai draws them on its canvas.
+// The panel chooses the expert's obstacle and its size; the expert follows a goal past it.
 
 #include <algorithm>
 #include <array>
@@ -34,20 +33,19 @@ constexpr float kFontSize = 16.0f;
 const std::array<std::pair<const char*, ImU32>, 3> kJointGroups{
     {{"hip", IM_COL32(70, 130, 245, 255)}, {"knee", IM_COL32(235, 95, 65, 255)}, {"wheel", IM_COL32(60, 190, 110, 255)}}};
 
-/// the restitution choices; the terrain starts at 0.5, an expert's scene at the experts' 0.65 (cfg.yaml coeff_default)
+/// the restitution choices, starting at the experts' 0.65 (cfg.yaml coeff_default)
 constexpr std::array<double, 7> kRestitutions{0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.65};
-constexpr int kTerrainRestitution = 5, kCourseRestitution = 6;
+constexpr int kExpertRestitution = 6;
 
-/// scene 0 is the terrain, scene k the obstacle of kSceneTasks[k - 1], sized in metres
+/// scene k is the obstacle of kSceneTasks[k], sized in metres
 struct Controls {
-  float vx = 0.0f, wz = 0.0f, keyVx = 1.5f, keyWz = 1.0f, levelSlider = 1.0f, level = 1.0f;
   std::vector<float> sizeSlider, size;
-  int scene = 0, terrain = 1, policy = 0, restitution = kTerrainRestitution;
+  int scene = 0, restitution = kExpertRestitution;
   bool paused = false, showScan = false;
 };
 
 struct Readout {
-  double vx = 0.0, wz = 0.0, realTime = 1.0;
+  double realTime = 1.0;
 };
 
 /// The last kPlotSeconds of joint velocities, applied and requested torques (rows of 6 each), one sample per control step.
@@ -129,7 +127,7 @@ struct Motor {
 };
 const Motor kMotor;
 
-/// One joint pair's requested torque against its motors' EM-MOR: the applied torque is clipped at 90 N·m, inside the 91 N·m peak, so only the request shows what the motors could not give.
+/// One joint pair's requested torque against its motors' EM-MOR: the expert's actuators clip the applied torque to their own region, so only the request shows what the motors could not give.
 void plotRegion(const char* title, const JointHistory& h, int joint, ImU32 color, float width) {
   const int requested = 2 * kJoints + joint;
   const int window = std::min(h.count, int(std::lround(kRegionSeconds / kPlotSeconds * h.length)));
@@ -200,40 +198,19 @@ std::optional<std::string> queryValue(const std::string& query, const std::strin
   return std::nullopt;
 }
 
-/// Level and size edits reach c.level and c.size only once the slider is released, since every change rebuilds the scene.
+/// Size edits reach c.size only once the slider is released, since every change rebuilds the scene.
 void drawPanel(Controls& c, const RaiwayDemo& demo, const Readout& r, const JointHistory& h, bool& reset) {
   ImGui::SetNextWindowPos(ImVec2(12, 12), ImGuiCond_FirstUseEver);
   ImGui::SetNextWindowBgAlpha(0.85f);
   ImGui::Begin("Raiway", nullptr, ImGuiWindowFlags_AlwaysAutoResize);
-  ImGui::Combo("Scene", &c.scene, "terrain\0jumpup expert: step up onto a box\0gap expert: jump a gap\0jumpdown expert: step down off a box\0");
-  if (c.scene == 0) {
-    ImGui::TextUnformatted("Policy");
-    ImGui::SetNextItemWidth(2.0f * kPlotWidth + ImGui::GetStyle().ItemSpacing.x);
-    if (ImGui::BeginCombo("##policy", demo.policies()[c.policy].label.c_str())) {
-      for (int i = 0; i < int(demo.policies().size()); i++)
-        if (ImGui::Selectable(demo.policies()[i].label.c_str(), i == c.policy)) c.policy = i;
-      ImGui::EndCombo();
-    }
-    ImGui::Combo("Terrain", &c.terrain, "flat\0stairs\0steps\0holes\0hurdles\0");
-    ImGui::SliderFloat("Terrain level", &c.levelSlider, 0.0f, 1.0f, "%.2f");
-    if (ImGui::IsItemDeactivatedAfterEdit()) c.level = c.levelSlider;
-  } else {
-    const int k = c.scene - 1;
-    const ObstacleKind& kind = obstacleKind(kSceneTasks[k]);
-    ImGui::SliderFloat(sizeLabel(kind).c_str(), &c.sizeSlider[k], float(kind.minSize()), float(kind.maxSize()), "%.2f", ImGuiSliderFlags_AlwaysClamp);
-    if (ImGui::IsItemDeactivatedAfterEdit()) c.size[k] = c.sizeSlider[k];
-    ImGui::TextDisabled("training's range, difficulty 0 to %g", kind.ceilingCap);
-  }
+  ImGui::Combo("Scene", &c.scene, "jumpup\0gap\0jumpdown\0");
+  const ObstacleKind& kind = obstacleKind(kSceneTasks[c.scene]);
+  ImGui::SliderFloat(sizeLabel(kind).c_str(), &c.sizeSlider[c.scene], float(kind.minSize()), float(kind.maxSize()), "%.2f", ImGuiSliderFlags_AlwaysClamp);
+  if (ImGui::IsItemDeactivatedAfterEdit()) c.size[c.scene] = c.sizeSlider[c.scene];
+  ImGui::TextDisabled("training's range, difficulty 0 to %g", kind.ceilingCap);
   ImGui::Combo("Restitution", &c.restitution, "0\0" "0.1\0" "0.2\0" "0.3\0" "0.4\0" "0.5\0" "0.65\0");
   ImGui::Separator();
-  if (c.scene == 0) {
-    ImGui::SliderFloat("Forward speed vx [m/s]", &c.vx, -1.5f, 1.5f, "%.2f");
-    ImGui::SliderFloat("Yaw rate wz [rad/s]", &c.wz, -2.0f, 2.0f, "%.2f");
-    ImGui::SliderFloat("Key forward speed [m/s]", &c.keyVx, 0.0f, 1.5f, "%.2f");
-    ImGui::SliderFloat("Key yaw rate [rad/s]", &c.keyWz, 0.0f, 2.0f, "%.2f");
-  } else {
-    ImGui::TextDisabled("The expert drives to the green goal past the obstacle,\ncommanded as in training; the keys are not used.\nIt restarts after the goal, a fall or %.0f s.", kCourseTimeout);
-  }
+  ImGui::TextDisabled("The expert drives to the green goal past the obstacle,\ncommanded as in training; the keys are not used.\nIt restarts after the goal, a fall or %.0f s.", kCourseTimeout);
   reset |= ImGui::Button("Reset (R)");
   ImGui::SameLine();
   ImGui::Checkbox("Pause", &c.paused);
@@ -261,8 +238,10 @@ void drawPanel(Controls& c, const RaiwayDemo& demo, const Readout& r, const Join
       plotRegion(kJointGroups[j].first, h, j, kJointGroups[j].second, width);
     }
   }
-  ImGui::TextDisabled(c.scene == 0 ? "Hold arrows or W/A/S/D to drive, R resets.\nDrag to orbit the camera, wheel to zoom."
-                                    : "R resets. Drag to orbit the camera, wheel to zoom.");
+  ImGui::TextDisabled("R resets. Drag to orbit the camera, wheel to zoom.");
+#if defined(__EMSCRIPTEN__)
+  if (ImGui::Button("Terrain page")) emscripten_run_script("window.location.href = '../'");
+#endif
   ImGui::End();
 }
 
@@ -325,7 +304,7 @@ int main() {
       else {
         const int k = int(it - kSceneTasks.begin());
         const ObstacleKind& kind = obstacleKind(*it);
-        controls.scene = k + 1;
+        controls.scene = k;
         if (const auto size = queryValue(query, *it == "gap" ? "w" : "h")) {
           const double wanted = std::atof(size->c_str()), kept = std::clamp(wanted, kind.minSize(), kind.maxSize());
           if (kept != wanted) std::cout << "a " << kind.quantity << " of " << *size << " m is outside training's " << kind.minSize() << " to " << kind.maxSize() << " m; using " << kept << " m" << std::endl;
@@ -354,25 +333,13 @@ int main() {
       app.beginFrame();
       const auto viewport = app.beginViewport();
 
-      readout.vx = controls.vx;
-      readout.wz = controls.wz;
-      bool reset = false;
-      if (!ImGui::GetIO().WantTextInput) {
-        reset = ImGui::IsKeyPressed(ImGuiKey_R, false);
-        const auto down = [](ImGuiKey a, ImGuiKey b) { return ImGui::IsKeyDown(a) || ImGui::IsKeyDown(b); };
-        const double forward = double(down(ImGuiKey_UpArrow, ImGuiKey_W)) - double(down(ImGuiKey_DownArrow, ImGuiKey_S));
-        const double turn = double(down(ImGuiKey_LeftArrow, ImGuiKey_A)) - double(down(ImGuiKey_RightArrow, ImGuiKey_D));
-        if (forward != 0.0 || turn != 0.0) {
-          readout.vx = forward * controls.keyVx;
-          readout.wz = turn * controls.keyWz;
-        }
-      }
+      bool reset = !ImGui::GetIO().WantTextInput && ImGui::IsKeyPressed(ImGuiKey_R, false);
 
       if (controls.paused) owed = 0.0;
       const double simStart = world.getWorldTime();
       for (; owed >= world.getTimeStep(); owed -= world.getTimeStep()) {
         if (controlDue) {
-          demo.control(readout.vx, readout.wz);
+          demo.control(0.0, 0.0);
           controlDue = false;
         }
         demo.applyPd();
@@ -395,30 +362,23 @@ int main() {
       const size_t shown = controls.showScan ? points.size() : 0;
       if (scan->count() != shown) scan->resize(shown);
       for (size_t i = 0; i < shown; i++) scan->setPosition(i, glm::vec3(points[i].x(), points[i].y(), points[i].z()));
-      const size_t goals = demo.onCourse() ? 1 : 0;
-      if (goal->count() != goals) goal->resize(goals);
+      if (goal->count() != 1) goal->resize(1);
       /// at the axle height of a robot standing on the goal's floor
-      if (goals) goal->setPosition(0, glm::vec3(demo.goal()[0], demo.goal()[1], demo.course().topAt(demo.goal()[0]) + kWheelRadius));
+      goal->setPosition(0, glm::vec3(demo.goal()[0], demo.goal()[1], demo.course().topAt(demo.goal()[0]) + kWheelRadius));
       app.endViewport(viewer, viewport, true, false);
 
       drawPanel(controls, demo, readout, history, reset);
       drawPolicyNote(demo.policy());
-      const bool sceneChanged = controls.scene != applied.scene;
-      const bool terrainChanged = controls.scene == 0 && (sceneChanged || controls.terrain != applied.terrain || controls.level != applied.level);
-      const int expert = controls.scene - 1;
-      const bool courseChanged = expert >= 0 && (sceneChanged || controls.size[expert] != applied.size[expert]);
-      if (controls.policy != applied.policy) demo.setPolicy(controls.policy);
-      if (terrainChanged) demo.setTerrain(controls.terrain, controls.level);
-      else if (courseChanged) demo.setCourse(expertCourse(kSceneTasks[expert], controls.size[expert]));
+      const bool courseChanged = controls.scene != applied.scene || controls.size[controls.scene] != applied.size[controls.scene];
+      if (courseChanged) demo.setCourse(expertCourse(kSceneTasks[controls.scene], controls.size[controls.scene]));
       else if (reset) demo.reset();
       /// a new episode starts on a control step, as in training
-      if (terrainChanged || courseChanged || reset || controls.policy != applied.policy) {
+      if (courseChanged || reset) {
         controlDue = true;
         tick = 0;
         history.clear(demo.policy().conDt);
       }
-      if (sceneChanged) controls.restitution = controls.scene == 0 ? kTerrainRestitution : kCourseRestitution;
-      if (controls.restitution != applied.restitution || sceneChanged) demo.setRestitution(kRestitutions[controls.restitution]);
+      if (controls.restitution != applied.restitution) demo.setRestitution(kRestitutions[controls.restitution]);
       applied = controls;
       app.endFrame();
     }

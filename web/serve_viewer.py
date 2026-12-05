@@ -70,7 +70,7 @@ def main():
     text = text.replace(ANCHOR, HOOK + ANCHOR, 1).replace(MAIN_CALL, MAIN_HOOK, 1)
     open(os.path.join(out, "viewer.mjs"), "w").write(text)
 
-    copy_tree(RSC, os.path.join(out, "raiway"), skip=("policies",))
+    copy_tree(RSC, os.path.join(out, "raiway"), skip=("experts",))
     files = []
     for folder, _, names in os.walk(os.path.join(out, "raiway")):
         for name in names:

@@ -21,7 +21,7 @@ if(EMSCRIPTEN)
     add_executable(raiway src/raiway_web.cpp)
     set_target_properties(raiway PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/site")
     rayrai_add_web_app(raiway TITLE "Raiway on RaiSim"
-        DESCRIPTION "A wheel-legged robot drives its perceptive RL policy over stairs, blocks, holes and hurdles, simulated by RaiSim in your browser."
+        DESCRIPTION "A wheel-legged robot steps up, jumps a gap or steps down with its parkour RL experts, simulated by RaiSim in your browser."
         URL "${RAIWAY_WEB_URL}"
         ASSETS "${CMAKE_CURRENT_SOURCE_DIR}/rsc/raiway@/assets/raiway")
     target_compile_definitions(raiway PRIVATE RAIWAY_RSC="/assets/raiway")
@@ -54,3 +54,8 @@ add_executable(raiway_parity tools/parity_test.cpp)
 target_include_directories(raiway_parity PRIVATE src "${RAISIM2LIB_DIR}/examples/include")
 target_link_libraries(raiway_parity PRIVATE raisim::raisim pthread)
 target_compile_options(raiway_parity PRIVATE $<$<CONFIG:Release>:-O3>)
+
+# controller checks that need no training env
+add_executable(raiway_core_test tools/core_test.cpp)
+target_include_directories(raiway_core_test PRIVATE src "${RAISIM2LIB_DIR}/examples/include")
+target_link_libraries(raiway_core_test PRIVATE raisim::raisim pthread)

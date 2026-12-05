@@ -1,47 +1,41 @@
 # Raiway demo on RaiSim2
 
-The Raiway wheel-legged perceptive policy, trained in RaiSim2 (`raisimGymForSegway`), running on RaiSim2 itself, with
-the training physics, contacts and height map. It comes in two forms built from the same controller code:
+The Raiway wheel-legged robot's parkour experts, trained in RaiSim2 (`raisimGymForSegway`, `raiway_parkour_crawl`),
+running on RaiSim2 itself with the training physics, contacts and voxel scan. Each expert crosses one obstacle:
+*jumpup* steps up onto a box, *gap* jumps a gap, *jumpdown* steps down off a box. It comes in two forms built from the
+same controller code:
 
-- **Browser page** — RaiSim and the policy compiled to WebAssembly, nothing to install:
-  <https://nam-km.github.io/raiway_demo_raisim2/> (recent Chrome or Edge; on Linux enable
-  `chrome://flags/#enable-unsafe-webgpu` and `#enable-vulkan`).
+- **Browser page** — RaiSim and the experts compiled to WebAssembly, nothing to install:
+  <https://nam-km.github.io/raiway_demo_raisim2/voxel_expert/> (recent Chrome or Edge; on Linux enable
+  `chrome://flags/#enable-unsafe-webgpu` and `#enable-vulkan`). Its *Terrain page* button goes to the main page,
+  <https://nam-km.github.io/raiway_demo_raisim2/>, where the perceptive policy drives over stairs, steps, holes and
+  hurdles.
 - **Native server** — a `RaisimServer` program viewed with `rayrai_tcp_viewer` or the RaiSim browser viewer.
 
-The MuJoCo sibling, `raiway_demo_mujoco`, runs the same policies in MuJoCo.
+## Scenes
 
-## Controls
-
-Velocity command sliders (vx ±1.5 m/s, wz ±2 rad/s), terrain (flat, stairs, steps, holes, hurdles) and level, policy,
-reset; the page also sets the restitution of every contact, 0 to 0.5 (default 0.5, training's `coeff_default`, with
-its 0.1 m/s threshold; training draws it per episode from 0.2 to 0.5). Holding ↑/↓ or W/S drives at the key forward speed (default 1.5 m/s), ←/→ or A/D turns at the key yaw rate (default 1.0 rad/s); releasing returns to
-the sliders; R resets. A fall (a contact other than wheels and shanks, or tilt past 60°) resets after a second,
-leaving the map at once. Orange spheres are the actor's height scan, hidden until the page's *Height scan* box is ticked; the page's
-bottom-left corner names the running policy. The page also shows the command, the measured body velocity, the
-real-time factor and, like the MuJoCo demo, hip, knee and wheel velocity and torque over the last 5 s. Over the last
-2 s it plots the requested PD torque against the motor operating region (EM-MOR) of Raiway's actuators, in red where
-the request lies outside it: a TQ RoboDrive ILM 115x25 (star-serial: 0.281 N·m/A, 0.14 Ω, 12.7 N·m peak) behind a
-7.15:1 reducer on the 57–65 V bus of a 16s pack. Its peak, 91 N·m, and its no-load speed at 57.6 V, 25 rad/s, are the
-URDF's limits. The region is drawn only; the simulation keeps the URDF's 90 N·m clip, as in training, so the applied
-torque never leaves it and only the request shows what the motors could not give.
-
-## Parkour experts
-
-The *Scene* choice (page panel, server slider, `--headless <task>`) swaps the terrain for one obstacle and the expert of
-`raiway_parkour_crawl` trained for it: *jumpup* steps up onto a box, *gap* jumps a gap, *jumpdown* steps down off a box.
-The scene is that expert's training course without neighbouring levels: the near floor, an edge 1.5 m ahead of the
-spawn (training spawns 0.5–2.5 m before it), the obstacle and the far floor; a gap is a pit 1.5 m deep. The slider sets
-the obstacle in metres over training's range, difficulty r from 0 to the run's `course.ceiling_cap`: box height r
+The *Scene* choice (page panel, server slider, `--headless <task>`) picks the expert and its obstacle. The scene is
+that expert's training course without neighbouring levels: the near floor, an edge 1.5 m ahead of the spawn (training
+spawns 0.5–2.5 m before it), the obstacle and the far floor; a gap is a pit 1.5 m deep. The size slider sets the
+obstacle in metres over training's range, difficulty r from 0 to the run's `course.ceiling_cap`: box height r
 (0–1 m), gap width 0.05 + 1.6 r (0.05–3.25 m), drop height r (0–1 m). The page also takes it from the URL, e.g.
-`?scene=jumpup&h=0.4`, `?scene=gap&w=1.2`, `?scene=jumpdown&h=0.6`. The expert follows training's goal command toward a
-goal 1 m past the obstacle: its velocity (at most 1 m/s) slows inside 1 m of the goal and its yaw rate turns toward it.
-Reaching the goal with both wheels down restarts the scene after 2 s, as does a fall after 1 s, no goal within 10 s, or
-a new size. The experts read training's two-layer voxel scan without its noise: four lines along the yaw heading
-through the base, under the nominal tire centres and a third of the way in (±0.298 m and ±0.099 m, from the URDF's
-standing pose), and per point the base height over the floor along gravity and the clearance up to a ceiling. They
-drive EM-MOR actuators at the 78 N·m effort and 56 V bus they trained with, on 0.65 restitution. A fall is contact with
-anything other than a wheel, tilt past 60°, or a wheel 0.3 m below the floor it may run on (training's pit fall). The
-crawl expert, which lies back to pass under a slab, is not offered yet.
+`?scene=jumpup&h=0.4`, `?scene=gap&w=1.2`, `?scene=jumpdown&h=0.6`.
+
+The expert follows training's goal command toward a goal 1 m past the obstacle (green sphere): its velocity (at most
+1 m/s) slows inside 1 m of the goal and its yaw rate turns toward it. Reaching the goal with both wheels down restarts
+the scene after 2 s, as does no goal within 10 s.
+
+A fall restarts after 1 s, as do R, *Reset* and a new size or scene. A fall is contact with anything
+other than a wheel, tilt past 60°, or a wheel 0.3 m below the floor it may run on (training's pit fall). The experts
+read training's two-layer voxel scan without its noise: four lines along the yaw heading through the base, under the
+nominal tire centres and a third of the way in (±0.298 m and ±0.099 m, from the URDF's standing pose), and per point
+the base height over the floor along gravity and the clearance up to a ceiling; orange spheres show it once the page's
+*Height scan* box is ticked. They drive EM-MOR actuators at the 78 N·m effort and 56 V bus they trained with, on 0.65
+restitution (training's `coeff_default`; the page offers 0 to 0.65). The page also shows the command, the measured
+body velocity, the real-time factor, hip, knee and wheel velocity and torque over the last 5 s, and over the last 2 s
+the requested PD torque against the motor operating region (EM-MOR) of Raiway's actuators on the 57–65 V bus of a 16s
+pack, in red where the request lies outside it: a TQ RoboDrive ILM 115x25 (star-serial: 0.281 N·m/A, 0.14 Ω,
+12.7 N·m peak) behind a 7.15:1 reducer. The crawl expert, which lies back to pass under a slab, is not offered yet.
 
 ```bash
 ./build/raiway_demo --headless gap 20 1.5   # task seconds [size m]: prints each goal and fall, then the count
@@ -58,9 +52,9 @@ web/build_site.sh                    # downloads webassembly-sdk-2.19.0 into bui
 python3 build-web/webassembly-sdk-2.19.0/share/rayrai/web/serve.py --directory build-web/site   # http://localhost:8000
 ```
 
-Every push to `main` rebuilds the page and publishes it to GitHub Pages (`.github/workflows/pages.yml`, Pages source
-"GitHub Actions"). The page needs cross-origin isolation, which the SDK's `isolation-worker.js` provides on GitHub
-Pages.
+`main`'s Pages workflow (`.github/workflows/pages.yml`, Pages source "GitHub Actions") builds this branch's page into
+`/voxel_expert/` of the site on every push to `main` or when run by hand. The page needs cross-origin isolation, which
+the SDK's `isolation-worker.js` provides on GitHub Pages.
 
 The SDK's license (`build-web/site/raisim-license.txt`) lets academic users distribute programs built with it, for
 academic purposes only, and requires the notice the page shows; the SDK itself is never committed or published.
@@ -75,7 +69,6 @@ cmake -S . -B build && cmake --build build -j8
 ./run.sh                          # server + browser viewer, opens the page; arguments go to the server
 ./build/raiway_demo --lan         # serve viewers and keys from other computers (--port, --key-port)
 python3 web/keys.py <host>        # send this computer's held keys to a server elsewhere (pip install pynput)
-./build/raiway_demo --headless stairs 1.0 0.0 10 1.0 0   # terrain vx wz seconds [level] [policy]: prints tracking
 ```
 
 `web/serve_viewer.py` serves the browser viewer of raisim2Lib's `webassembly-<version>.zip` (unzipped next to this
@@ -83,18 +76,11 @@ repository) with the robot's files preloaded, so the meshes show; pages from `lo
 
 ## Policies
 
-`rsc/raiway` is generated, do not edit it by hand:
+`rsc/raiway`'s URDF, `raiway.rscene` and meshes come from `sim2sim/export_raisim2_demo.py` of `raisimGymForSegway`
+(branch `raiway_perceptive_mixed_emergent`); do not edit them by hand. The script also writes a terrain policy into
+`policies/` and `policies.txt`, which this branch does not use: delete them.
 
-```bash
-cd ../raisimGymForSegway/raisimGymForSegway/sim2sim
-python export_raisim2_demo.py -w <RUN>/full_XXX.pt [-l "label"] [--default]
-```
-
-It adds `policies/<name>/policy.txt` and its line in `policies.txt`, and writes the URDF, `raiway.rscene` and meshes.
-`policy.txt` holds the observation normalizer, the actor (LeakyReLU, `action_bound` tanh) and the optional estimator.
-Rebuild the page (or push) after an export.
-
-The experts live in `experts/<task>/policy.txt` (format 2: the goal command inside the observation, the
+The experts live in `experts/<task>/policy.txt` (format 2: the command inside the observation, the
 estimator over six proprioceptive frames unless the actor was trained with `--no_est`, effort, actuator, material,
 goal law and lie-back limits). Re-export one with the training conda env's python:
 
@@ -120,13 +106,10 @@ demo's controller and fails if the normalized observation, estimate (with an est
 
 ## Code
 
-- `src/raiway_core.hpp` — terrains, the experts' obstacles, policy loading and the controller: the deployed part of
-  `SegwayController.hpp` and `Environment.hpp` (observation, estimator history, PD at 2.5 ms substeps, resets,
-  `cfg.yaml` material defaults, no randomization; for the experts the voxel scan, goal law, actuators and handover).
-- `tools/` — the experts' export and the parity test against the training env.
+- `src/raiway_core.hpp` — the experts' obstacles, policy loading and the controller: the deployed part of
+  `SegwayController.hpp` and `Environment.hpp` (observation, voxel scan, goal law, estimator history, PD at 2.5 ms
+  substeps through the EM-MOR actuators, resets, handover, `cfg.yaml` material defaults, no randomization).
+- `tools/` — the experts' export, the parity test against the training env and `raiway_core_test`, controller checks
+  that need no training env.
 - `src/raiway_web.cpp` — the browser page: Rayrai rendering, ImGui panel, keys.
 - `src/raiway_demo.cpp` — the native server, remote keys and `--headless`.
-
-Terrains use the `raiway_demo_mujoco` layouts on the 0.02 m training grid, with the boxes training buries in riser
-faces and hurdles. On `STRAIGHT_STAIRS` at 0.3 m and 1.0 m/s the port matches the training environment to the second
-decimal for three seconds; with a zero command these checkpoints creep backward at about 0.08 m/s, as in training.
