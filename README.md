@@ -53,8 +53,8 @@ Needs Emscripten **4.0.0** (the version the RaiSim WebAssembly SDK is built with
 ```bash
 git clone https://github.com/emscripten-core/emsdk.git && emsdk/emsdk install 4.0.0 && emsdk/emsdk activate 4.0.0
 source emsdk/emsdk_env.sh
-web/build_site.sh                    # downloads webassembly-sdk-2.19.0 into build-web/ unless RAISIM_WASM_SDK is set
-python3 build-web/webassembly-sdk-2.19.0/share/rayrai/web/serve.py --directory build-web/site   # http://localhost:8000
+web/build_site.sh                    # downloads webassembly-sdk-2.21.0 into build-web/ unless RAISIM_WASM_SDK is set
+python3 build-web/webassembly-sdk-2.21.0/share/rayrai/web/serve.py --directory build-web/site   # http://localhost:8000
 ```
 
 `main`'s Pages workflow (`.github/workflows/pages.yml`, Pages source "GitHub Actions") builds this branch's page into
