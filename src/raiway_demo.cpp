@@ -190,8 +190,8 @@ int main(int argc, char* argv[]) {
   const auto obstacles = demo.obstacles();
   const size_t vxSlider = server.addSlider("Forward speed vx [m/s]", kCommandVxMin, kCommandVxMax, 0.0);
   const size_t wzSlider = server.addSlider("Yaw rate wz [rad/s]", -kCommandWzMax, kCommandWzMax, 0.0);
-  const size_t keyVxSlider = server.addSlider("Key forward speed [m/s]", 0.0, kCommandVxMax, 1.5);
-  const size_t keyWzSlider = server.addSlider("Key yaw rate [rad/s]", 0.0, kCommandWzMax, 1.0);
+  const size_t keyVxSlider = server.addSlider("Max speed [m/s] (held keys)", 0.0, kCommandVxMax, 2.0);
+  const size_t keyWzSlider = server.addSlider("Max yaw rate [rad/s] (held keys)", 0.0, kCommandWzMax, 1.0);
   const size_t resetSlider = server.addSlider("Reset (move to reset)", 0.0, 1.0, 0.0);
   const size_t startSlider = server.addSlider("Start at stretch (0 BOXES ... 7 SLOPE)", 0.0, double(demo.course().stretches.size() - 1), 0.0);
   /// one size slider per obstacle over its training range, in centimetres once settled; the course starts at every obstacle's largest

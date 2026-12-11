@@ -27,10 +27,10 @@ from the same controller code:
 The page starts with every size at its largest, level 1 of its terrain, which is past what a policy clears on some
 stretches; lower a slider or pick the stretch to start at. A size slider rebuilds the course when released.
 
-The command comes from the sliders (vx −2 to 4.5 m/s, wz ±2 rad/s) or from held keys: ↑/↓ or W/S drive at the key
-forward speed (default 1.5 m/s), ←/→ or A/D turn at the key yaw rate (default 1.0 rad/s); releasing returns to the
-sliders; R resets. A box or a gap needs speed: at level 1 training commands up to about 2 m/s at the box and 4.4 m/s
-at the gap. A fall (a contact other than wheels and shanks, tilt past 60°, or a wheel in the gap's pit) resets after a
+The arrow keys (or W/A/S/D) are a joystick with two positions: held, ↑/↓ command the *Max speed* forward or backward
+(default 2.0 m/s, backward at most 2 m/s) and ←/→ the *Max yaw rate* (default 1.0 rad/s); released, the command is
+zero. R resets. Raise *Max speed* for the gap: at level 1 training commands about 2 m/s at the box and 4.4 m/s at the
+gap, and no faster than 1.5 m/s on the stairs, curbs and stones. A fall (a contact other than wheels and shanks, tilt past 60°, or a wheel in the gap's pit) resets after a
 second, leaving the map at once. Orange spheres are the actor's scans (a body grid of 4 lines and a line per tire),
 hidden until *Height scan* is ticked. The page also shows the command, the measured body velocity, the real-time
 factor, the joints' velocity and torque over the last 5 s, and the requested PD torque against the motor operating
