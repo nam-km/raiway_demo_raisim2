@@ -1,6 +1,6 @@
-// Raiway, a wheel-legged biped, crosses one obstacle with the parkour expert trained for it, following a goal past it.
-// The viewer's Controls window chooses the obstacle and its size; R, held on this display or sent by web/keys.py from
-// another computer, resets.
+// Raiway, a wheel-legged biped, drives the mixed course with its end-to-end parkour policy under a velocity command.
+// The viewer's Controls window gives the command, each obstacle's size and the stretch to start at; arrow or WASD keys,
+// held on this display or sent by web/keys.py from another computer, drive like a joystick and R resets.
 
 #include <arpa/inet.h>
 #include <fcntl.h>
@@ -136,27 +136,31 @@ class KeyLink {
   std::chrono::steady_clock::time_point received_{};
 };
 
-/// --headless <task> <seconds> [size m]: runs one expert's obstacle and prints how each episode ended.
+/// --headless <seconds> <vx> <wz> [start stretch] [size per obstacle ...]: drives the course at a fixed command and prints each episode's end and the progress.
 int runHeadless(raisim::World& world, RaiwayDemo& demo, int argc, char* argv[]) {
-  RSFATAL_IF(argc < 4 || argc > 5, "usage: raiway_demo --headless <jumpup|gap|jumpdown|crawl> <seconds> [size m]")
-  const std::string task = argv[2];
-  const ObstacleKind& kind = obstacleKind(task);
-  const double seconds = std::stod(argv[3]);
-  const double size = argc > 4 ? std::stod(argv[4]) : kind.size(kSceneDifficulty);
-  demo.setCourse(expertCourse(task, size));
+  const auto obstacles = demo.obstacles();
+  RSFATAL_IF(argc < 5 || argc > 6 + int(obstacles.size()), "usage: raiway_demo --headless <seconds> <vx> <wz> [start stretch] [size per obstacle ...]")
+  const double seconds = std::stod(argv[2]), vx = std::stod(argv[3]), wz = std::stod(argv[4]);
+  const int first = argc > 5 ? std::stoi(argv[5]) : 0;
+  std::vector<double> sizes = demo.largestSizes();
+  for (int k = 6; k < argc; k++) sizes[k - 6] = std::stod(argv[k]);
+  demo.setCourse(buildCourse(sizes, demo.policy().track), first);
+  for (const auto& s : demo.course().stretches) std::cout << s.name << ": " << s.size << ", x " << s.x0 << " to " << s.x1 << " m" << std::endl;
   const int steps = int(std::lround(seconds / demo.policy().conDt));
-  std::array<int, 4> ends{};
+  int falls = 0, left = 0;
+  double furthest = demo.robot()->getGeneralizedCoordinate()[0];
   for (int step = 0; step < steps; step++) {
-    demo.control(0.0, 0.0);
+    demo.control(vx, wz);
     for (int k = 0, n = demo.substeps(); k < n; k++) {
       demo.applyPd();
       world.integrate();
     }
-    if (demo.checkEpisode()) ends[int(demo.lastEpisodeEnd())]++;
+    furthest = std::max(furthest, demo.robot()->getGeneralizedCoordinate()[0]);
+    if (demo.checkEpisode()) (demo.lastResetWasFall() ? falls : left)++;
   }
-  std::cout << task << " expert, " << kind.quantity << " " << size << " m: " << ends[int(EpisodeEnd::kFinish)] << " reached the goal, "
-            << ends[int(EpisodeEnd::kFall)] << " fell, " << ends[int(EpisodeEnd::kTimeout)] << " timed out, " << ends[int(EpisodeEnd::kLeftMap)]
-            << " left the map in " << seconds << " s" << std::endl;
+  std::cout << "command " << demo.command()[0] << " m/s, " << demo.command()[2] << " rad/s for " << seconds << " s from " << demo.course().stretches[demo.start()].name << ": " << falls
+            << " falls, " << left << " times off the map, furthest x " << furthest << " m (" << demo.course().stretchAt(furthest).name << "), course end "
+            << demo.course().x1() << " m" << std::endl;
   return 0;
 }
 
@@ -167,7 +171,7 @@ int main(int argc, char* argv[]) {
   const bool headless = argc > 1 && std::string(argv[1]) == "--headless";
   bool lan = false;
   int port = 8080, keyPort = 8081;
-  for (int i = 1; i < argc; i++) {
+  for (int i = 1; i < argc && !headless; i++) {
     if (std::string(argv[i]) == "--lan") lan = true;
     else if (std::string(argv[i]) == "--port" && i + 1 < argc) port = std::stoi(argv[++i]);
     else if (std::string(argv[i]) == "--key-port" && i + 1 < argc) keyPort = std::stoi(argv[++i]);
@@ -183,17 +187,21 @@ int main(int argc, char* argv[]) {
     if (locked) server.lockVisualizationServerMutex();
     else server.unlockVisualizationServerMutex();
   });
+  const auto obstacles = demo.obstacles();
+  const size_t vxSlider = server.addSlider("Forward speed vx [m/s]", kCommandVxMin, kCommandVxMax, 0.0);
+  const size_t wzSlider = server.addSlider("Yaw rate wz [rad/s]", -kCommandWzMax, kCommandWzMax, 0.0);
+  const size_t keyVxSlider = server.addSlider("Key forward speed [m/s]", 0.0, kCommandVxMax, 1.5);
+  const size_t keyWzSlider = server.addSlider("Key yaw rate [rad/s]", 0.0, kCommandWzMax, 1.0);
   const size_t resetSlider = server.addSlider("Reset (move to reset)", 0.0, 1.0, 0.0);
-  const size_t sceneSlider = server.addSlider("Scene (0 jumpup, 1 gap, 2 jumpdown, 3 crawl)", 0.0, double(kSceneTasks.size() - 1), 0.0);
-  /// one size slider per expert, over its training range, in centimetres once settled
+  const size_t startSlider = server.addSlider("Start at stretch (0 BOXES ... 7 SLOPE)", 0.0, double(demo.course().stretches.size() - 1), 0.0);
+  /// one size slider per obstacle over its training range, in centimetres once settled; the course starts at every obstacle's largest
   std::vector<size_t> sizeSliders;
   std::vector<int> applied{0};
-  for (const auto& task : kSceneTasks) {
-    const ObstacleKind& kind = obstacleKind(task);
-    std::string label = kind.quantity + ", " + task + " [m]";
+  for (const auto& o : obstacles) {
+    std::string label = o.quantity + ", " + o.name + " [m]";
     label[0] = char(std::toupper(label[0]));
-    sizeSliders.push_back(server.addSlider(label, kind.minSize(), kind.maxSize(), kind.size(kSceneDifficulty)));
-    applied.push_back(int(std::lround(100.0 * kind.size(kSceneDifficulty))));
+    sizeSliders.push_back(server.addSlider(label, o.min, o.max, o.max));
+    applied.push_back(int(std::lround(100.0 * o.max)));
   }
   server.setBindLoopbackOnly(!lan);
   server.launchServer(port);
@@ -201,7 +209,6 @@ int main(int argc, char* argv[]) {
   raisim_examples::warnIfNoClientConnected(server);
   auto* scanVisual = server.addInstancedVisuals("scan points", raisim::Shape::Sphere, {0.03, 0.03, 0.03}, {1.0, 0.4, 0.1, 1.0}, {1.0, 0.4, 0.1, 1.0});
   scanVisual->resize(demo.scanPoints().size());
-  auto* goalVisual = server.addVisualSphere("goal", 0.08, 0.1, 0.85, 0.3, 0.9);
 
   using Clock = std::chrono::steady_clock;
   std::vector<int> pending = applied;
@@ -213,33 +220,37 @@ int main(int argc, char* argv[]) {
   bool controlDue = true;
   for (;;) {
     RS_TIMED_LOOP(int(1e6 * world.getTimeStep()))
-    if (keys.poll().reset || keyLink.poll().reset) demo.reset();
-    /// a dragged slider settles for half a second before its scene or obstacle is rebuilt
-    std::vector<int> wanted{int(std::lround(server.getSlider(sceneSlider)))};
-    for (size_t slider : sizeSliders) wanted.push_back(int(std::lround(100.0 * server.getSlider(slider))));
-    if (wanted != pending) { pending = wanted; changed = Clock::now(); }
-    if (Clock::now() - changed > std::chrono::milliseconds(500)) {
-      const int expert = pending[0];
-      if (pending[0] != applied[0] || pending[1 + expert] != applied[1 + expert]) {
-        applied = pending;
-        const ObstacleKind& kind = obstacleKind(kSceneTasks[expert]);
-        const double size = applied[1 + expert] / 100.0;
-        demo.setCourse(expertCourse(kind.task, size));
-        std::cout << kind.task << " expert, " << kind.quantity << " " << size << " m" << std::endl;
-        controlDue = true;
-        tick = 0;
-      }
-    }
+    const HeldKeys::State local = keys.poll(), remote = keyLink.poll();
+    const double forward = local.forward != 0.0 ? local.forward : remote.forward, turn = local.turn != 0.0 ? local.turn : remote.turn;
     const double resetValue = server.getSlider(resetSlider);
-    if (resetValue != lastReset) {
+    if (local.reset || remote.reset || resetValue != lastReset) {
       lastReset = resetValue;
       demo.reset();
+      controlDue = true;
+      tick = 0;
+    }
+    /// a dragged slider settles for half a second before the course is rebuilt
+    std::vector<int> wanted{int(std::lround(server.getSlider(startSlider)))};
+    for (size_t k = 0; k < sizeSliders.size(); k++)
+      wanted.push_back(int(std::lround(100.0 * std::clamp(server.getSlider(sizeSliders[k]), obstacles[k].min, obstacles[k].max))));
+    if (wanted != pending) { pending = wanted; changed = Clock::now(); }
+    if (pending != applied && Clock::now() - changed > std::chrono::milliseconds(500)) {
+      const bool sized = !std::equal(pending.begin() + 1, pending.end(), applied.begin() + 1);
+      applied = pending;
+      if (sized) {
+        std::vector<double> sizes;
+        for (size_t k = 0; k < obstacles.size(); k++) sizes.push_back(std::clamp(applied[1 + k] / 100.0, obstacles[k].min, obstacles[k].max));
+        demo.setCourse(buildCourse(sizes, demo.policy().track), applied[0]);
+      } else {
+        demo.setStart(applied[0]);
+      }
+      controlDue = true;
+      tick = 0;
     }
     if (controlDue) {
-      demo.control(0.0, 0.0);
+      const bool held = forward != 0.0 || turn != 0.0;
+      demo.control(held ? forward * server.getSlider(keyVxSlider) : server.getSlider(vxSlider), held ? turn * server.getSlider(keyWzSlider) : server.getSlider(wzSlider));
       for (size_t i = 0; i < demo.scanPoints().size(); i++) scanVisual->setPosition(i, demo.scanPoints()[i]);
-      /// the goal floats at the axle height of a robot standing on its floor
-      goalVisual->setPosition(demo.goal()[0], demo.goal()[1], demo.course().topAt(demo.goal()[0]) + kWheelRadius);
       controlDue = false;
     }
     demo.applyPd();

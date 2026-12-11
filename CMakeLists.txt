@@ -20,8 +20,8 @@ if(EMSCRIPTEN)
     find_package(rayrai CONFIG REQUIRED PATHS "${RAISIM_WASM_SDK}" NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH)
     add_executable(raiway src/raiway_web.cpp)
     set_target_properties(raiway PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/site")
-    rayrai_add_web_app(raiway TITLE "Raiway on RaiSim"
-        DESCRIPTION "A wheel-legged robot steps up, jumps a gap, steps down or lies back under a slab with its parkour RL experts, simulated by RaiSim in your browser."
+    rayrai_add_web_app(raiway TITLE "Raiway parkour on RaiSim"
+        DESCRIPTION "Drive a wheel-legged robot over boxes, a gap, stairs, curbs, stepping stones and a slope with one end-to-end RL policy, simulated by RaiSim in your browser."
         URL "${RAIWAY_WEB_URL}"
         ASSETS "${CMAKE_CURRENT_SOURCE_DIR}/rsc/raiway@/assets/raiway")
     target_compile_definitions(raiway PRIVATE RAIWAY_RSC="/assets/raiway")

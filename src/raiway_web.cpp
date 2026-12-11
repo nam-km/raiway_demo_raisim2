@@ -1,15 +1,13 @@
-// Raiway in the browser: RaiSim and a parkour expert run in WebAssembly on the page and Rayrai draws them on its canvas.
-// The panel chooses the expert's obstacle and its size; the expert follows a goal past it.
+// Raiway in the browser: RaiSim and the end-to-end parkour policy run in WebAssembly on the page and Rayrai draws them on its canvas.
+// The panel and held arrow/WASD keys give the velocity command; the panel also sizes each obstacle of the mixed course.
 
 #include <algorithm>
 #include <array>
-#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <memory>
-#include <optional>
 #include <string>
 #include <vector>
 
@@ -33,19 +31,17 @@ constexpr float kFontSize = 16.0f;
 const std::array<std::pair<const char*, ImU32>, 3> kJointGroups{
     {{"hip", IM_COL32(70, 130, 245, 255)}, {"knee", IM_COL32(235, 95, 65, 255)}, {"wheel", IM_COL32(60, 190, 110, 255)}}};
 
-/// the restitution choices, starting at the experts' 0.65 (cfg.yaml coeff_default)
-constexpr std::array<double, 7> kRestitutions{0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.65};
-constexpr int kExpertRestitution = 6;
-
-/// scene k is the obstacle of kSceneTasks[k], sized in metres
+/// size k is courseObstacles' obstacle k in metres; a slider reaches it once released
 struct Controls {
   std::vector<float> sizeSlider, size;
-  int scene = 0, restitution = kExpertRestitution;
+  float vx = 0.0f, wz = 0.0f, keyVx = 1.5f, keyWz = 1.0f;
+  float restitution = 0.0f;
+  int start = 0, policy = 0;
   bool paused = false, showScan = false;
 };
 
 struct Readout {
-  double realTime = 1.0;
+  double vx = 0.0, wz = 0.0, realTime = 1.0;
 };
 
 /// The last kPlotSeconds of joint velocities, applied and requested torques (rows of 6 each), one sample per control step.
@@ -106,7 +102,7 @@ void plotJoint(const char* title, const JointHistory& h, int row, ImU32 color, c
   ImGui::EndGroup();
 }
 
-/// One joint pair's requested torque against the running expert's EM-MOR: the expert's actuators clip the applied torque to their own region, so only the request shows what the motors could not give.
+/// One joint pair's requested torque against the policy's EM-MOR: the actuators clip the applied torque to that region, so only the request shows what the motors could not give.
 void plotRegion(const char* title, const JointHistory& h, int joint, ImU32 color, float width, const Motor& motor) {
   const int requested = 2 * kJoints + joint;
   const int window = std::min(h.count, int(std::lround(kRegionSeconds / kPlotSeconds * h.length)));
@@ -159,47 +155,50 @@ void plotRegion(const char* title, const JointHistory& h, int joint, ImU32 color
   ImGui::EndGroup();
 }
 
-/// "box height" -> "Box height [m]"
-std::string sizeLabel(const ObstacleKind& kind) {
-  std::string label = kind.quantity + " [m]";
-  label[0] = char(std::toupper(label[0]));
-  return label;
-}
-
-/// the value of key in a "?a=1&b=2" query string
-std::optional<std::string> queryValue(const std::string& query, const std::string& key) {
-  size_t at = query.empty() || query[0] != '?' ? 0 : 1;
-  while (at < query.size()) {
-    const size_t end = std::min(query.find('&', at), query.size()), eq = query.find('=', at);
-    if (eq < end && query.compare(at, eq - at, key) == 0) return query.substr(eq + 1, end - eq - 1);
-    at = end + 1;
-  }
-  return std::nullopt;
-}
-
-/// Size edits reach c.size only once the slider is released, since every change rebuilds the scene.
+/// Size edits reach c.size only once the slider is released, since every change rebuilds the course.
 void drawPanel(Controls& c, const RaiwayDemo& demo, const Readout& r, const JointHistory& h, bool& reset) {
   ImGui::SetNextWindowPos(ImVec2(12, 12), ImGuiCond_FirstUseEver);
   ImGui::SetNextWindowBgAlpha(0.85f);
   ImGui::Begin("Raiway", nullptr, ImGuiWindowFlags_AlwaysAutoResize);
 #if defined(__EMSCRIPTEN__)
   if (ImGui::Button("Terrain page")) emscripten_run_script("window.location.href = '../'");
+  ImGui::SameLine();
+  if (ImGui::Button("Parkour experts page")) emscripten_run_script("window.location.href = '../voxel_expert/'");
 #endif
-  ImGui::Combo("Scene", &c.scene, "jumpup\0gap\0jumpdown\0crawl\0");
-  const ObstacleKind& kind = obstacleKind(kSceneTasks[c.scene]);
-  ImGui::SliderFloat(sizeLabel(kind).c_str(), &c.sizeSlider[c.scene], float(kind.minSize()), float(kind.maxSize()), "%.2f", ImGuiSliderFlags_AlwaysClamp);
-  if (ImGui::IsItemDeactivatedAfterEdit()) c.size[c.scene] = c.sizeSlider[c.scene];
-  ImGui::TextDisabled("training's range, difficulty 0 to %g", kind.ceilingCap);
-  ImGui::Combo("Restitution", &c.restitution, "0\0" "0.1\0" "0.2\0" "0.3\0" "0.4\0" "0.5\0" "0.65\0");
+  ImGui::TextUnformatted("Policy");
+  ImGui::SetNextItemWidth(2.0f * kPlotWidth + ImGui::GetStyle().ItemSpacing.x);
+  if (ImGui::BeginCombo("##policy", demo.policies()[c.policy].label.c_str())) {
+    for (int i = 0; i < int(demo.policies().size()); i++)
+      if (ImGui::Selectable(demo.policies()[i].label.c_str(), i == c.policy)) c.policy = i;
+    ImGui::EndCombo();
+  }
+  const auto obstacles = demo.obstacles();
+  for (size_t k = 0; k < obstacles.size(); k++) {
+    const std::string label = obstacles[k].name + " " + obstacles[k].quantity + " [m]";
+    ImGui::SliderFloat(label.c_str(), &c.sizeSlider[k], float(obstacles[k].min), float(obstacles[k].max), "%.2f", ImGuiSliderFlags_AlwaysClamp);
+    if (ImGui::IsItemDeactivatedAfterEdit()) c.size[k] = c.sizeSlider[k];
+  }
+  ImGui::TextDisabled("each over training's range, level 0 to 1;\nHEIGHT_MAP and SLOPE stay at level 1");
+  if (ImGui::BeginCombo("Start at", demo.course().stretches[c.start].name.c_str())) {
+    for (int i = 0; i < int(demo.course().stretches.size()); i++)
+      if (ImGui::Selectable(demo.course().stretches[i].name.c_str(), i == c.start)) c.start = i;
+    ImGui::EndCombo();
+  }
+  ImGui::SliderFloat("Restitution", &c.restitution, 0.0f, 0.5f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
   ImGui::Separator();
-  ImGui::TextDisabled("The expert drives to the green goal past the obstacle,\ncommanded as in training; the keys are not used.\nIt restarts after the goal, a fall or %.0f s.", kCourseTimeout);
+  ImGui::SliderFloat("Forward speed vx [m/s]", &c.vx, float(kCommandVxMin), float(kCommandVxMax), "%.2f");
+  ImGui::SliderFloat("Yaw rate wz [rad/s]", &c.wz, float(-kCommandWzMax), float(kCommandWzMax), "%.2f");
+  ImGui::SliderFloat("Key forward speed [m/s]", &c.keyVx, 0.0f, float(kCommandVxMax), "%.2f");
+  ImGui::SliderFloat("Key yaw rate [rad/s]", &c.keyWz, 0.0f, float(kCommandWzMax), "%.2f");
   reset |= ImGui::Button("Reset (R)");
   ImGui::SameLine();
   ImGui::Checkbox("Pause", &c.paused);
   ImGui::SameLine();
   ImGui::Checkbox("Height scan", &c.showScan);
   ImGui::Separator();
-  ImGui::Text("Command    vx %+.2f m/s   wz %+.2f rad/s", demo.command()[0], demo.command()[2]);
+  const Course::Stretch& stretch = demo.course().stretchAt(demo.robot()->getGeneralizedCoordinate()[0]);
+  ImGui::Text("%s  %s", stretch.name.c_str(), stretch.size.c_str());
+  ImGui::Text("Command    vx %+.2f m/s   wz %+.2f rad/s", std::clamp(r.vx, kCommandVxMin, kCommandVxMax), std::clamp(r.wz, -kCommandWzMax, kCommandWzMax));
   ImGui::Text("Measured   vx %+.2f m/s   wz %+.2f rad/s", demo.bodyLinVel()[0], demo.bodyAngVel()[2]);
   ImGui::Text("Real-time  %.2fx", r.realTime);
   const float fullWidth = 2.0f * kPlotWidth + ImGui::GetStyle().ItemSpacing.x;
@@ -222,7 +221,7 @@ void drawPanel(Controls& c, const RaiwayDemo& demo, const Readout& r, const Join
       plotRegion(kJointGroups[j].first, h, j, kJointGroups[j].second, width, motor);
     }
   }
-  ImGui::TextDisabled("R resets. Drag to orbit the camera, wheel to zoom.");
+  ImGui::TextDisabled("Hold arrows or W/A/S/D to drive, R resets.\nDrag to orbit the camera, wheel to zoom.");
   ImGui::End();
 }
 
@@ -253,7 +252,7 @@ int main() {
   RaiwayDemo demo(rsc, world);
 
   ExampleApp app;
-  if (!app.init("Raiway on RaiSim", 1280, 720)) return 1;
+  if (!app.init("Raiway parkour on RaiSim", 1280, 720)) return 1;
   ImGui::GetIO().IniFilename = nullptr;
   const std::string fontFile = rsc + "/fonts/Roboto-Medium.ttf";
   float fontPixelRatio = 0.0f;
@@ -270,30 +269,12 @@ int main() {
 
     auto scan = viewer.addInstancedVisuals("scan points", raisim::Shape::Sphere, {0.03f, 0.03f, 0.03f}, {1.0f, 0.4f, 0.1f, 1.0f},
                                            {1.0f, 0.4f, 0.1f, 1.0f});
-    auto goal = viewer.addInstancedVisuals("goal", raisim::Shape::Sphere, {0.08f, 0.08f, 0.08f}, {0.1f, 0.85f, 0.3f, 0.9f},
-                                           {0.1f, 0.85f, 0.3f, 0.9f});
+    /// the page starts as the demo does: every obstacle at its terrain's level 1
     Controls controls;
-    for (const auto& task : kSceneTasks) controls.sizeSlider.push_back(float(obstacleKind(task).size(kSceneDifficulty)));
+    for (double size : demo.largestSizes()) controls.sizeSlider.push_back(float(size));
     controls.size = controls.sizeSlider;
+    controls.restitution = float(demo.restitution());
     Controls applied = controls;
-#if defined(__EMSCRIPTEN__)
-    /// ?scene=jumpup&h=0.4, ?scene=gap&w=1.2, ?scene=jumpdown&h=0.5 or ?scene=crawl&h=0.9 links straight to an expert's obstacle of that size in metres
-    const std::string query = emscripten_run_script_string("location.search");
-    if (const auto scene = queryValue(query, "scene")) {
-      const auto it = std::find(kSceneTasks.begin(), kSceneTasks.end(), *scene);
-      if (it == kSceneTasks.end()) std::cout << "no scene " << *scene << ": jumpup, gap, jumpdown or crawl" << std::endl;
-      else {
-        const int k = int(it - kSceneTasks.begin());
-        const ObstacleKind& kind = obstacleKind(*it);
-        controls.scene = k;
-        if (const auto size = queryValue(query, *it == "gap" ? "w" : "h")) {
-          const double wanted = std::atof(size->c_str()), kept = std::clamp(wanted, kind.minSize(), kind.maxSize());
-          if (kept != wanted) std::cout << "a " << kind.quantity << " of " << *size << " m is outside training's " << kind.minSize() << " to " << kind.maxSize() << " m; using " << kept << " m" << std::endl;
-          controls.size[k] = controls.sizeSlider[k] = float(kept);
-        }
-      }
-    }
-#endif
     Readout readout;
     JointHistory history;
     history.clear(demo.policy().conDt);
@@ -314,13 +295,25 @@ int main() {
       app.beginFrame();
       const auto viewport = app.beginViewport();
 
-      bool reset = !ImGui::GetIO().WantTextInput && ImGui::IsKeyPressed(ImGuiKey_R, false);
+      readout.vx = controls.vx;
+      readout.wz = controls.wz;
+      bool reset = false;
+      if (!ImGui::GetIO().WantTextInput) {
+        const auto down = [](ImGuiKey a, ImGuiKey b) { return ImGui::IsKeyDown(a) || ImGui::IsKeyDown(b); };
+        const double forward = double(down(ImGuiKey_UpArrow, ImGuiKey_W)) - double(down(ImGuiKey_DownArrow, ImGuiKey_S));
+        const double turn = double(down(ImGuiKey_LeftArrow, ImGuiKey_A)) - double(down(ImGuiKey_RightArrow, ImGuiKey_D));
+        if (forward != 0.0 || turn != 0.0) {
+          readout.vx = forward * controls.keyVx;
+          readout.wz = turn * controls.keyWz;
+        }
+        reset = ImGui::IsKeyPressed(ImGuiKey_R, false);
+      }
 
       if (controls.paused) owed = 0.0;
       const double simStart = world.getWorldTime();
       for (; owed >= world.getTimeStep(); owed -= world.getTimeStep()) {
         if (controlDue) {
-          demo.control(0.0, 0.0);
+          demo.control(readout.vx, readout.wz);
           controlDue = false;
         }
         demo.applyPd();
@@ -343,23 +336,28 @@ int main() {
       const size_t shown = controls.showScan ? points.size() : 0;
       if (scan->count() != shown) scan->resize(shown);
       for (size_t i = 0; i < shown; i++) scan->setPosition(i, glm::vec3(points[i].x(), points[i].y(), points[i].z()));
-      if (goal->count() != 1) goal->resize(1);
-      /// at the axle height of a robot standing on the goal's floor
-      goal->setPosition(0, glm::vec3(demo.goal()[0], demo.goal()[1], demo.course().topAt(demo.goal()[0]) + kWheelRadius));
       app.endViewport(viewer, viewport, true, false);
 
       drawPanel(controls, demo, readout, history, reset);
       drawPolicyNote(demo.policy());
-      const bool courseChanged = controls.scene != applied.scene || controls.size[controls.scene] != applied.size[controls.scene];
-      if (courseChanged) demo.setCourse(expertCourse(kSceneTasks[controls.scene], controls.size[controls.scene]));
+      const bool courseChanged = controls.size != applied.size, restarted = courseChanged || controls.start != applied.start || controls.policy != applied.policy;
+      if (controls.policy != applied.policy) demo.setPolicy(controls.policy);
+      if (courseChanged) {
+        /// a float slider at its end can sit a rounding error past the range the course accepts
+        const auto obstacles = demo.obstacles();
+        std::vector<double> sizes;
+        for (size_t k = 0; k < obstacles.size(); k++) sizes.push_back(std::clamp(double(controls.size[k]), obstacles[k].min, obstacles[k].max));
+        demo.setCourse(buildCourse(sizes, demo.policy().track), controls.start);
+      }
+      else if (controls.start != applied.start) demo.setStart(controls.start);
       else if (reset) demo.reset();
       /// a new episode starts on a control step, as in training
-      if (courseChanged || reset) {
+      if (restarted || reset) {
         controlDue = true;
         tick = 0;
         history.clear(demo.policy().conDt);
       }
-      if (controls.restitution != applied.restitution) demo.setRestitution(kRestitutions[controls.restitution]);
+      if (controls.restitution != applied.restitution) demo.setRestitution(controls.restitution);
       applied = controls;
       app.endFrame();
     }

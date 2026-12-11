@@ -1,9 +1,7 @@
-// raiway_core_test: checks of the demo's controller that need no training env.
+// raiway_core_test: checks of the demo's course and controller that need no training env.
 
 #include <filesystem>
-#include <random>
 #include <sstream>
-#include <stdexcept>
 
 #include "example_resources.hpp"
 #include "raiway_core.hpp"
@@ -35,34 +33,14 @@ bool regionMatchesActuator(const Motor& region, const raisim::ActuatorDefinition
   return ok;
 }
 
-/// the bus_voltage_min and bus_voltage_max fields of a policy file's actuator line
-std::pair<double, double> fileBusBand(const std::string& path) {
-  std::ifstream in(path);
-  std::string line, key;
-  double gear = 0.0, kt = 0.0, resistance = 0.0, busMin = 0.0, busMax = 0.0;
-  while (std::getline(in, line))
-    if (line.rfind("actuator ", 0) == 0) std::istringstream(line) >> key >> gear >> kt >> resistance >> busMin >> busMax;
-  return {busMin, busMax};
-}
-
-/// the expert's file as format 2 wrote it: version 2 and an actuator line that ends at bus_voltage_min
-std::string writeAsFormat2(const std::string& path) {
-  std::ifstream in(path);
-  std::stringstream text;
-  std::string line;
-  while (std::getline(in, line)) {
-    if (line.rfind("raiway_policy ", 0) == 0) line = "raiway_policy 2";
-    if (line.rfind("actuator ", 0) == 0) {
-      std::istringstream fields(line);
-      std::string key, gear, kt, resistance, busMin;
-      fields >> key >> gear >> kt >> resistance >> busMin;
-      line = "actuator " + gear + " " + kt + " " + resistance + " " + busMin;
-    }
-    text << line << '\n';
+bool refuses(const std::function<void()>& build) {
+  raisim::ScopedRaiSimFatalCallback throwing([] { throw std::runtime_error("fatal"); });
+  try {
+    build();
+  } catch (const std::runtime_error&) {
+    return true;
   }
-  const std::string out = (std::filesystem::temp_directory_path() / ("raiway_core_test_format2_" + std::to_string(std::random_device{}()) + ".txt")).string();
-  std::ofstream(out) << text.str();
-  return out;
+  return false;
 }
 
 }  // namespace
@@ -71,58 +49,111 @@ int main(int, char* argv[]) {
   const std::string rsc = exampleRscPath(argv[0], "raiway");
   raisim::World world(rsc + "/raiway.rscene");
   RaiwayDemo demo(rsc, world);
-  check(demo.policy().task == kSceneTasks.front(), "the demo starts on the jumpup expert");
+  const Track& track = demo.policy().track;
+  const auto obstacles = demo.obstacles();
+  const auto* map = demo.heightMap();
+  const auto mid = [](const Course::Stretch& s) { return 0.5 * (s.x0 + s.x1); };
 
-  /// Environment::setObstacle's slab bottom, clearance_max 2.1 - r (clearance_max - clearance_min 0.6), on ceiling_cap 1
-  const ObstacleKind& crawl = obstacleKind("crawl");
-  bool clearances = crawl.ceilingCap == 1.0;
-  for (double r : {0.0, 0.25, 0.5, 0.75, 1.0}) clearances &= std::abs(crawl.size(r) - (2.1 - r * (2.1 - 0.6))) < 1e-12;
-  check(clearances, "crawl: the slab clearance at difficulty r is training's 2.1 - 1.5 r m, 2.1 m at r 0 and 0.6 m at r 1");
-
-  demo.setCourse(expertCourse("jumpup", 0.4));
-  demo.setRestitution(0.3);
-  demo.setCourse(expertCourse("jumpup", 0.6));
-  check(demo.restitution() == 0.3, "a new obstacle keeps the chosen restitution");
-
-  for (const auto& task : kSceneTasks) {
-    demo.setCourse(expertCourse(task, obstacleKind(task).size(kSceneDifficulty)));
-    const Motor region(demo.policy());
-    const auto& actuators = demo.robot()->getActuators();
-    bool matches = !actuators.empty();
-    for (const auto& actuator : actuators)
-      matches &= regionMatchesActuator(region, actuator) && region.busLow == actuator.motor.busVoltage;
-    check(matches, task + ": the panel's operating region is the one the sim's actuators clip to");
-    check(std::abs(region.peakJointTorque() - demo.torqueLimit()) < 1e-9, task + ": the panel's peak torque is the expert's effort");
-    const auto [busMin, busMax] = fileBusBand(rsc + "/experts/" + task + "/policy.txt");
-    check(busMax > busMin && region.busLow == busMin && region.busHigh == busMax, task + ": the panel's bus band is the policy file's bus_voltage_min to bus_voltage_max");
-  }
-
-  /// SegwayController's limitBreached_: a hip or knee within joint_limit_terminate_margin of its URDF limit is a fall
-  demo.setCourse(expertCourse("crawl", 0.9));
-  const Eigen::VectorXd standing = demo.robot()->getGeneralizedCoordinate().e();
-  const double kneeUpper = demo.robot()->getJointLimits()[6 + 1][1];
-  Eigen::VectorXd gc = standing;
-  gc[7 + 1] = kneeUpper - 0.04;
-  demo.robot()->setGeneralizedCoordinate(gc);
-  const std::string atLimit = demo.fallReason();
-  gc[7 + 1] = kneeUpper - 0.06;
-  demo.robot()->setGeneralizedCoordinate(gc);
-  const std::string clearOfLimit = demo.fallReason();
-  demo.robot()->setGeneralizedCoordinate(standing);
-  check(atLimit.find("limit") != std::string::npos && clearOfLimit.empty(), "a knee 0.04 rad from its limit is a fall, 0.06 rad is not (" + atLimit + ")");
-
-  const std::string format2 = writeAsFormat2(rsc + "/experts/jumpup/policy.txt");
-  bool refused = false;
-  {
-    raisim::ScopedRaiSimFatalCallback throwing([] { throw std::runtime_error("fatal"); });
-    try {
-      loadPolicy(format2);
-    } catch (const std::runtime_error&) {
-      refused = true;
+  /// the page starts at every obstacle's level 1
+  const Course& top = demo.course();
+  const double climb = 5.0 * obstacles[2].max;
+  check(top.stretches.size() == 8 && top.stretches[0].spawnX == 0.0, "the course has 8 stretches and the robot starts at x 0, 3 m before the box");
+  check(std::abs(map->getHeight(mid(top.stretches[0]), 0.3) - track.boxMax) < 1e-9, "the default box is box_height_max high");
+  check(std::abs(top.stretches[1].x1 - top.stretches[1].x0 - track.gapMax) < 1e-9 && std::abs(map->getHeight(mid(top.stretches[1]), 0.3) + track.pitDepthMax) < 1e-9,
+        "the default pit is gap_width_max wide and pit_depth_max deep");
+  check(std::abs(map->getHeight(top.stretches[2].x1 + 1.0, 0.3) - climb) < 1e-9 && std::abs(map->getHeight(top.stretches[3].x1 + 1.0, 0.3)) < 1e-9,
+        "five risers of 0.4 m climb 2 m and the stairs down return to 0");
+  double curb = 0.0, bumpLow = 0.0, bumpHigh = 0.0, summit = 0.0;
+  for (double x = top.stretches[4].x0; x < top.stretches[4].x1; x += kGrid) curb = std::max(curb, map->getHeight(x, 0.3));
+  for (double x = top.stretches[6].x0; x < top.stretches[6].x1; x += kGrid)
+    for (double y = -1.0; y <= 1.0; y += 0.1) {
+      bumpLow = std::min(bumpLow, map->getHeight(x, y));
+      bumpHigh = std::max(bumpHigh, map->getHeight(x, y));
     }
+  for (double x = top.stretches[7].x0; x < top.stretches[7].x1; x += kGrid) summit = std::max(summit, map->getHeight(x, 0.0));
+  check(std::abs(curb - obstacles[4].max) < 1e-9, "the default curbs are 0.4 m high");
+  check(bumpHigh - bumpLow > 0.6 && bumpHigh - bumpLow < 0.75, "the HEIGHT_MAP patch spans level 1's 0.7 m peak to peak");
+  const double ramp = 0.5 * (top.stretches[7].x1 - top.stretches[7].x0 - 2.0);
+  check(std::abs(summit - 1.0) < 1e-6 && std::abs(std::atan(1.0 / ramp) - kStairMaxSlope) < 1e-9, "the slope climbs 1 m at level 1's 35 degrees");
+
+  /// sizes inside training's ranges build what they ask for; sizes outside are refused
+  std::vector<double> sizes{0.3, 1.2, 0.15, 0.1, 0.1, 0.1};
+  demo.setCourse(buildCourse(sizes, track), 2);
+  const Course& small = demo.course();
+  check(std::abs(demo.heightMap()->getHeight(mid(small.stretches[0]), 0.0) - 0.3) < 1e-9, "a 0.3 m box is 0.3 m high");
+  check(std::abs(small.stretches[1].x1 - small.stretches[1].x0 - 1.2) < 1e-9, "a 1.2 m gap is 1.2 m wide");
+  check(std::abs(demo.heightMap()->getHeight(small.stretches[2].x1 + 1.0, 0.0) - 0.75) < 1e-9, "five 0.15 m risers climb 0.75 m");
+  check(small.stretches[3].size.rfind("8 x riser 9.4 cm", 0) == 0, "0.75 m down in risers no higher than 0.1 m is 8 risers of 9.4 cm (" + small.stretches[3].size + ")");
+  const double spawn = demo.robot()->getGeneralizedCoordinate()[0];
+  check(demo.start() == 2 && std::abs(spawn - (small.stretches[2].x0 - 3.0)) < 1e-9 && !demo.fallen(), "starting at STAIRS UP puts the robot 3 m before them, standing");
+  for (size_t k = 0; k < obstacles.size(); k++) {
+    std::vector<double> past = sizes;
+    past[k] = obstacles[k].max + 0.01;
+    check(refuses([&] { buildCourse(past, track); }), obstacles[k].name + ": a " + obstacles[k].quantity + " past training's largest is refused");
   }
-  std::filesystem::remove(format2);
-  check(refused, "a policy file without bus_voltage_max (format 2) is refused");
+  check(refuses([&] { buildCourse({0.3, 1.2}, track); }), "a course without a size for every obstacle is refused");
+
+  demo.setRestitution(0.3);
+  demo.setCourse(buildCourse(sizes, track));
+  check(demo.restitution() == 0.3, "a new course keeps the chosen restitution");
+
+  const Motor region(demo.policy());
+  const auto& actuators = demo.robot()->getActuators();
+  bool matches = !actuators.empty();
+  for (const auto& actuator : actuators) matches &= regionMatchesActuator(region, actuator) && region.busLow == actuator.motor.busVoltage;
+  check(matches, "the panel's operating region is the one the sim's actuators clip to");
+  check(std::abs(region.peakJointTorque() - demo.torqueLimit()) < 1e-9, "the panel's peak torque is the policy's effort");
+
+  /// a wheel deep in the gap's pit is a fall, as Environment::trackPitFall has it
+  Eigen::VectorXd gc = demo.robot()->getGeneralizedCoordinate().e();
+  gc[0] = mid(small.stretches[1]);
+  gc[2] -= 0.5;
+  demo.robot()->setGeneralizedCoordinate(gc);
+  check(demo.fallReason() == "wheel in the pit", "a wheel 0.5 m down in the pit is a fall (" + demo.fallReason() + ")");
+
+  /// the drop is split into the fewest risers no higher than the asked one, so a short flight cannot end in one riser past training's range
+  const Course shortFlight = buildCourse({0.3, 1.2, 0.05, obstacles[3].max, 0.1, 0.1}, track);
+  check(shortFlight.stretches[3].size.rfind("2 x riser 12.5 cm", 0) == 0, "0.25 m down under a 16.8 cm riser is 2 risers of 12.5 cm (" + shortFlight.stretches[3].size + ")");
+
+  /// Environment::terrainRandomization draws the ground friction from U(0.4, 1.2), on the 35 degree slope from U(1.3 tan 35 deg, 2); setRestitutionCoeff
+  /// draws the coefficient in [0.2, 0.5) and its threshold from U(0.1, 0.8)
+  const Policy& p = demo.policy();
+  check(p.friction > 1.3 * std::tan(kStairMaxSlope) && p.friction < 1.2, "the exported ground friction lies inside every stretch's training range (" + std::to_string(p.friction) + ")");
+  check(p.restitution > 0.2 && p.restitution < 0.5 && p.restitutionThreshold > 0.1 && p.restitutionThreshold < 0.8,
+        "the exported restitution and its threshold lie inside training's ranges (" + std::to_string(p.restitution) + ", " + std::to_string(p.restitutionThreshold) + ")");
+
+  /// a held key at the largest key speed must not command past the sliders' range
+  demo.control(-kCommandVxMax, 2.0 * kCommandWzMax);
+  check(demo.command()[0] == kCommandVxMin && demo.command()[2] == kCommandWzMax, "a command past the sliders' range is held at its ends");
+
+  /// one course serves every listed policy, so their track blocks must agree
+  const std::string name = p.name, other = name + "_other_track";
+  const auto twin = std::filesystem::temp_directory_path() / ("raiway_core_test_" + std::to_string(std::random_device{}()));
+  std::filesystem::create_directories(twin / "policies" / name);
+  std::filesystem::create_directories(twin / "policies" / other);
+  std::filesystem::copy_file(rsc + "/policies/" + name + "/policy.txt", twin / "policies" / name / "policy.txt");
+  std::ofstream(twin / "policies.txt") << "default\t" << name << '\n' << name << "\ta\n" << other << "\tb\n";
+  /// the twin is the policy itself with its track's field k scaled, k = -1 leaving it as it is
+  const auto twinRefused = [&](int k) {
+    std::ifstream in(rsc + "/policies/" + name + "/policy.txt");
+    std::ofstream out(twin / "policies" / other / "policy.txt");
+    for (std::string line; std::getline(in, line);) {
+      if (line.rfind("track ", 0) == 0 && k >= 0) {
+        std::istringstream fields(line.substr(6));
+        line = "track";
+        double value;
+        for (int i = 0; fields >> value; i++) line += " " + std::to_string(i == k ? 0.9 * value : value);
+      }
+      out << line << '\n';
+    }
+    out.close();
+    return refuses([&] { loadPolicies(twin.string()); });
+  };
+  check(!twinRefused(-1), "two policies of one track block load together");
+  bool everyField = true;
+  for (int k = 0; k < 8; k++) everyField &= twinRefused(k);
+  std::filesystem::remove_all(twin);
+  check(everyField, "policies whose track blocks differ in any one field are refused");
 
   std::cout << (failures ? "FAIL" : "PASS") << std::endl;
   return failures ? 1 : 0;
