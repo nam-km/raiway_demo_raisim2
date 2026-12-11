@@ -27,6 +27,11 @@ jobs:
         with:
           ref: voxel_expert
           path: voxel
+      # the parkour_e2e branch's page is published under /parkour_e2e/ of the same site
+      - uses: actions/checkout@v4
+        with:
+          ref: parkour_e2e
+          path: e2e
       - id: pages
         uses: actions/configure-pages@v5
       # Emscripten with the SDL2 and zlib ports it builds on first use; saved by the first run that misses
@@ -55,6 +60,14 @@ jobs:
           source ~/emsdk/emsdk_env.sh
           voxel/web/build_site.sh
           cp -r voxel/build-web/site build-web/site/voxel_expert
+      - name: Build the parkour_e2e page
+        env:
+          RAIWAY_WEB_URL: ${{ steps.pages.outputs.base_url }}/parkour_e2e/
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          source ~/emsdk/emsdk_env.sh
+          e2e/web/build_site.sh
+          cp -r e2e/build-web/site build-web/site/parkour_e2e
       - uses: actions/upload-pages-artifact@v3
         with:
           path: build-web/site

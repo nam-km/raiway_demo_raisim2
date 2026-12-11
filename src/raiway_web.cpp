@@ -180,6 +180,9 @@ void drawPanel(Controls& c, const RaiwayDemo& demo, const Readout& r, const Join
 #if defined(__EMSCRIPTEN__)
   /// the voxel_expert branch is published under this page's address
   if (ImGui::Button("Parkour experts page")) emscripten_run_script("window.location.href = './voxel_expert/'");
+  /// and the parkour_e2e branch next to it
+  ImGui::SameLine();
+  if (ImGui::Button("Parkour e2e page")) emscripten_run_script("window.location.href = './parkour_e2e/'");
 #endif
   ImGui::TextUnformatted("Policy");
   ImGui::SetNextItemWidth(2.0f * kPlotWidth + ImGui::GetStyle().ItemSpacing.x);

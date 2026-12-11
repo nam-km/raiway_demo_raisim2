@@ -7,6 +7,8 @@ the training physics, contacts and height map. It comes in two forms built from 
   <https://nam-km.github.io/raiway_demo_raisim2/> (recent Chrome or Edge; on Linux enable
   `chrome://flags/#enable-unsafe-webgpu` and `#enable-vulkan`).
   The `voxel_expert` branch's parkour experts run at <https://nam-km.github.io/raiway_demo_raisim2/voxel_expert/>.
+  The `parkour_e2e` branch's end-to-end parkour policy drives a mixed course at
+  <https://nam-km.github.io/raiway_demo_raisim2/parkour_e2e/>.
 - **Native server** — a `RaisimServer` program viewed with `rayrai_tcp_viewer` or the RaiSim browser viewer.
 
 The MuJoCo sibling, `raiway_demo_mujoco`, runs the same policies in MuJoCo.
@@ -39,8 +41,8 @@ python3 build-web/webassembly-sdk-2.21.0/share/rayrai/web/serve.py --directory b
 
 Every push to `main` rebuilds the page and publishes it to GitHub Pages (`.github/workflows/pages.yml`, Pages source
 "GitHub Actions"). The page needs cross-origin isolation, which the SDK's `isolation-worker.js` provides on GitHub
-Pages. The same run builds the `voxel_expert` branch into `/voxel_expert/`; a push to that branch does not deploy, so
-after updating it run `gh workflow run pages.yml --ref main`.
+Pages. The same run builds the `voxel_expert` branch into `/voxel_expert/` and the `parkour_e2e` branch into
+`/parkour_e2e/`; a push to those branches does not deploy, so after updating one run `gh workflow run pages.yml --ref main`.
 
 The SDK's license (`build-web/site/raisim-license.txt`) lets academic users distribute programs built with it, for
 academic purposes only, and requires the notice the page shows; the SDK itself is never committed or published.
