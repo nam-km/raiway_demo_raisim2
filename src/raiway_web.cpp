@@ -31,7 +31,8 @@ const std::array<std::pair<const char*, ImU32>, 3> kJointGroups{
     {{"hip", IM_COL32(70, 130, 245, 255)}, {"knee", IM_COL32(235, 95, 65, 255)}, {"wheel", IM_COL32(60, 190, 110, 255)}}};
 
 struct Controls {
-  float vx = 0.0f, wz = 0.0f, keyVx = 1.5f, keyWz = 1.0f, levelSlider = 1.0f, level = 1.0f;
+  /// vx and wz scale the held keys: a held key commands them, a released one commands zero
+  float vx = 1.5f, wz = 1.0f, levelSlider = 1.0f, level = 1.0f;
   int terrain = 1, policy = 0, restitutionTenths = 5;
   bool paused = false, showScan = false;
 };
@@ -196,10 +197,8 @@ void drawPanel(Controls& c, const RaiwayDemo& demo, const Readout& r, const Join
   if (ImGui::IsItemDeactivatedAfterEdit()) c.level = c.levelSlider;
   ImGui::Combo("Restitution", &c.restitutionTenths, "0\0" "0.1\0" "0.2\0" "0.3\0" "0.4\0" "0.5\0");
   ImGui::Separator();
-  ImGui::SliderFloat("Forward speed vx [m/s]", &c.vx, -1.5f, 1.5f, "%.2f");
-  ImGui::SliderFloat("Yaw rate wz [rad/s]", &c.wz, -2.0f, 2.0f, "%.2f");
-  ImGui::SliderFloat("Key forward speed [m/s]", &c.keyVx, 0.0f, 1.5f, "%.2f");
-  ImGui::SliderFloat("Key yaw rate [rad/s]", &c.keyWz, 0.0f, 2.0f, "%.2f");
+  ImGui::SliderFloat("Forward speed vx [m/s]", &c.vx, 0.0f, 1.5f, "%.2f");
+  ImGui::SliderFloat("Yaw rate wz [rad/s]", &c.wz, 0.0f, 2.0f, "%.2f");
   reset |= ImGui::Button("Reset (R)");
   ImGui::SameLine();
   ImGui::Checkbox("Pause", &c.paused);
@@ -227,7 +226,7 @@ void drawPanel(Controls& c, const RaiwayDemo& demo, const Readout& r, const Join
       plotRegion(kJointGroups[j].first, h, j, kJointGroups[j].second, width);
     }
   }
-  ImGui::TextDisabled("Hold arrows or W/A/S/D to drive, R resets.\nDrag to orbit the camera, wheel to zoom.");
+  ImGui::TextDisabled("Arrows or W/A/S/D drive at the speed and yaw rate above\nwhile held and stop when released. R resets.\nDrag to orbit the camera, wheel to zoom.");
   ImGui::End();
 }
 
@@ -260,6 +259,8 @@ int main() {
   ExampleApp app;
   if (!app.init("Raiway on RaiSim", 1280, 720)) return 1;
   ImGui::GetIO().IniFilename = nullptr;
+  /// the arrow keys drive the robot, so they must not also move the panel's focus or its sliders
+  ImGui::GetIO().ConfigFlags &= ~ImGuiConfigFlags_NavEnableKeyboard;
   const std::string fontFile = rsc + "/fonts/Roboto-Medium.ttf";
   float fontPixelRatio = 0.0f;
   {
@@ -296,17 +297,14 @@ int main() {
       app.beginFrame();
       const auto viewport = app.beginViewport();
 
-      readout.vx = controls.vx;
-      readout.wz = controls.wz;
+      readout.vx = readout.wz = 0.0;
       bool reset = false;
       if (!ImGui::GetIO().WantTextInput) {
         const auto down = [](ImGuiKey a, ImGuiKey b) { return ImGui::IsKeyDown(a) || ImGui::IsKeyDown(b); };
         const double forward = double(down(ImGuiKey_UpArrow, ImGuiKey_W)) - double(down(ImGuiKey_DownArrow, ImGuiKey_S));
         const double turn = double(down(ImGuiKey_LeftArrow, ImGuiKey_A)) - double(down(ImGuiKey_RightArrow, ImGuiKey_D));
-        if (forward != 0.0 || turn != 0.0) {
-          readout.vx = forward * controls.keyVx;
-          readout.wz = turn * controls.keyWz;
-        }
+        readout.vx = forward * controls.vx;
+        readout.wz = turn * controls.wz;
         reset = ImGui::IsKeyPressed(ImGuiKey_R, false);
       }
 

@@ -15,10 +15,11 @@ The MuJoCo sibling, `raiway_demo_mujoco`, runs the same policies in MuJoCo.
 
 ## Controls
 
-Velocity command sliders (vx ±1.5 m/s, wz ±2 rad/s), terrain (flat, stairs, steps, holes, hurdles) and level, policy,
+Terrain (flat, stairs, steps, holes, hurdles) and level, policy,
 reset; the page also sets the restitution of every contact, 0 to 0.5 (default 0.5, training's `coeff_default`, with
-its 0.1 m/s threshold; training draws it per episode from 0.2 to 0.5). Holding ↑/↓ or W/S drives at the key forward speed (default 1.5 m/s), ←/→ or A/D turns at the key yaw rate (default 1.0 rad/s); releasing returns to
-the sliders; R resets. A fall (a contact other than wheels and shanks, or tilt past 60°) resets after a second,
+its 0.1 m/s threshold; training draws it per episode from 0.2 to 0.5). The arrow keys (or W/A/S/D) are a joystick with two positions: held, ↑/↓ command the *Forward speed vx* slider's value
+forward or backward (up to 1.5 m/s) and ←/→ the *Yaw rate wz* slider's (up to 2 rad/s, default 1.0); released, the
+command is zero. On the native server the vx and wz sliders still command directly while no key is held. R resets. A fall (a contact other than wheels and shanks, or tilt past 60°) resets after a second,
 leaving the map at once. Orange spheres are the actor's height scan, hidden until the page's *Height scan* box is ticked; the page's
 bottom-left corner names the running policy. The page also shows the command, the measured body velocity, the
 real-time factor and, like the MuJoCo demo, hip, knee and wheel velocity and torque over the last 5 s. Over the last
