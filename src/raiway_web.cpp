@@ -187,8 +187,8 @@ void drawPanel(Controls& c, const RaiwayDemo& demo, const Readout& r, const Join
   }
   ImGui::SliderFloat("Restitution", &c.restitution, 0.0f, 0.5f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
   ImGui::Separator();
-  ImGui::SliderFloat("Max speed [m/s]", &c.maxVx, 0.0f, float(kCommandVxMax), "%.2f");
-  ImGui::SliderFloat("Max yaw rate [rad/s]", &c.maxWz, 0.0f, float(kCommandWzMax), "%.2f");
+  ImGui::SliderFloat("Forward speed vx [m/s]", &c.maxVx, 0.0f, float(kCommandVxMax), "%.2f");
+  ImGui::SliderFloat("Yaw rate wz [rad/s]", &c.maxWz, 0.0f, float(kCommandWzMax), "%.2f");
   reset |= ImGui::Button("Reset (R)");
   ImGui::SameLine();
   ImGui::Checkbox("Pause", &c.paused);
@@ -220,7 +220,7 @@ void drawPanel(Controls& c, const RaiwayDemo& demo, const Readout& r, const Join
       plotRegion(kJointGroups[j].first, h, j, kJointGroups[j].second, width, motor);
     }
   }
-  ImGui::TextDisabled("Arrows or W/A/S/D drive at the max speed and yaw rate\nwhile held and stop when released. R resets.\nDrag to orbit the camera, wheel to zoom.");
+  ImGui::TextDisabled("Arrows or W/A/S/D drive at the speed and yaw rate above\nwhile held and stop when released. R resets.\nDrag to orbit the camera, wheel to zoom.");
   ImGui::End();
 }
 
