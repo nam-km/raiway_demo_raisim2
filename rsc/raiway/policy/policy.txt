@@ -1,0 +1,4 @@
+raiway_policy 5
+checkpoint 2026-12-21-07-24-07-5444-MLP/full_16000.pt
+label UMV baseline (run 2026-12-21, iteration 16000)
+layers 4 535 512 512 512 6

@@ -3,9 +3,9 @@
 # The RaiSim WebAssembly SDK comes from RAISIM_WASM_SDK, or is downloaded from the raisim2Lib release into build-web.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-version=2.21.0
-sha256=d73a00be6722c238ac1361046698f450d39153cfa30fe32fecb4f6230fa5f23f
-asset=839203760  # webassembly-sdk-$version.zip's id in the release, changed with the version
+version=2.23.0
+sha256=1920b92973d085f504d66dd50d0596ac70a1895e64bfb21eab70d1b474fcb564
+asset=909968861  # webassembly-sdk-$version.zip's id in the release, changed with the version
 
 emcc --version 2>/dev/null | grep -q ' 4\.0\.0 ' || { echo "needs Emscripten 4.0.0: source emsdk_env.sh of an emsdk with 4.0.0 activated"; exit 1; }
 if [ -n "${RAISIM_WASM_SDK:-}" ]; then

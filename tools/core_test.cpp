@@ -1,7 +1,6 @@
-// raiway_core_test: checks of the demo's course and controller that need no training env.
+// raiway_core_test: checks of the demo's patches, episodes and panel that need no training env.
 
-#include <filesystem>
-#include <sstream>
+#include <set>
 
 #include "example_resources.hpp"
 #include "raiway_core.hpp"
@@ -33,128 +32,79 @@ bool regionMatchesActuator(const Motor& region, const raisim::ActuatorDefinition
   return ok;
 }
 
-bool refuses(const std::function<void()>& build) {
-  raisim::ScopedRaiSimFatalCallback throwing([] { throw std::runtime_error("fatal"); });
-  try {
-    build();
-  } catch (const std::runtime_error&) {
-    return true;
-  }
-  return false;
-}
-
 }  // namespace
 
 int main(int, char* argv[]) {
-  const std::string rsc = exampleRscPath(argv[0], "raiway");
-  raisim::World world(rsc + "/raiway.rscene");
-  RaiwayDemo demo(rsc, world);
-  const Track& track = demo.policy().track;
-  const auto obstacles = demo.obstacles();
-  const auto* map = demo.heightMap();
-  const auto mid = [](const Course::Stretch& s) { return 0.5 * (s.x0 + s.x1); };
+  UmvDemo demo(exampleRscPath(argv[0], "raiway"));
+  const auto& tracks = demo.tracks();
+  check(tracks.size() == 17 && demo.levels() == 10, "the policy's cfg.yaml trains 17 parkour tracks on 10 levels");
 
-  /// the page starts at every obstacle's level 1
-  const Course& top = demo.course();
-  const double climb = 5.0 * obstacles[2].max;
-  check(top.stretches.size() == 8 && top.stretches[0].spawnX == 0.0, "the course has 8 stretches and the robot starts at x 0, 3 m before the box");
-  check(std::abs(map->getHeight(mid(top.stretches[0]), 0.3) - track.boxMax) < 1e-9, "the default box is box_height_max high");
-  check(std::abs(top.stretches[1].x1 - top.stretches[1].x0 - track.gapMax) < 1e-9 && std::abs(map->getHeight(mid(top.stretches[1]), 0.3) + track.pitDepthMax) < 1e-9,
-        "the default pit is gap_width_max wide and pit_depth_max deep");
-  check(std::abs(map->getHeight(top.stretches[2].x1 + 1.0, 0.3) - climb) < 1e-9 && std::abs(map->getHeight(top.stretches[3].x1 + 1.0, 0.3)) < 1e-9,
-        "five risers of 0.4 m climb 2 m and the stairs down return to 0");
-  double curb = 0.0, bumpLow = 0.0, bumpHigh = 0.0, summit = 0.0;
-  for (double x = top.stretches[4].x0; x < top.stretches[4].x1; x += kGrid) curb = std::max(curb, map->getHeight(x, 0.3));
-  for (double x = top.stretches[6].x0; x < top.stretches[6].x1; x += kGrid)
-    for (double y = -1.0; y <= 1.0; y += 0.1) {
-      bumpLow = std::min(bumpLow, map->getHeight(x, y));
-      bumpHigh = std::max(bumpHigh, map->getHeight(x, y));
+  /// every track's patch, at its easiest and hardest level, starts the robot on its start zone and paints a final zone a path's length away
+  bool spawnOnStart = true, finalPainted = true, lengths = true;
+  for (int k = 0; k < int(tracks.size()); k++)
+    for (int level : {0, demo.levels() - 1}) {
+      demo.setPatch({k, level, false, 1});
+      const Terrain& t = demo.terrain();
+      const Eigen::VectorXd& gc = demo.controller().gc_;
+      spawnOnStart &= t.labelAt(gc[0], gc[1]) == Terrain::START;
+      finalPainted &= t.labelAt(t.finalCentre[0], t.finalCentre[1]) == Terrain::FINAL;
+      lengths &= t.pathLength > 5.0 && std::abs(demo.episodeLength() - t.pathLength / demo.parkourPace()) < 1e-12;
     }
-  for (double x = top.stretches[7].x0; x < top.stretches[7].x1; x += kGrid) summit = std::max(summit, map->getHeight(x, 0.0));
-  check(std::abs(curb - obstacles[4].max) < 1e-9, "the default curbs are 0.4 m high");
-  check(bumpHigh - bumpLow > 0.6 && bumpHigh - bumpLow < 0.75, "the HEIGHT_MAP patch spans level 1's 0.7 m peak to peak");
-  const double ramp = 0.5 * (top.stretches[7].x1 - top.stretches[7].x0 - 2.0);
-  check(std::abs(summit - 1.0) < 1e-6 && std::abs(std::atan(1.0 / ramp) - kStairMaxSlope) < 1e-9, "the slope climbs 1 m at level 1's 35 degrees");
+  check(spawnOnStart, "every track at levels 0 and 9 spawns the robot on its START zone");
+  check(finalPainted, "every track at levels 0 and 9 paints FINAL at the final zone's centre");
+  check(lengths, "an episode lasts the path to the final zone at the parkour pace");
 
-  /// sizes inside training's ranges build what they ask for; sizes outside are refused
-  std::vector<double> sizes{0.3, 1.2, 0.15, 0.1, 0.1, 0.1};
-  demo.setCourse(buildCourse(sizes, track), 2);
-  const Course& small = demo.course();
-  check(std::abs(demo.heightMap()->getHeight(mid(small.stretches[0]), 0.0) - 0.3) < 1e-9, "a 0.3 m box is 0.3 m high");
-  check(std::abs(small.stretches[1].x1 - small.stretches[1].x0 - 1.2) < 1e-9, "a 1.2 m gap is 1.2 m wide");
-  check(std::abs(demo.heightMap()->getHeight(small.stretches[2].x1 + 1.0, 0.0) - 0.75) < 1e-9, "five 0.15 m risers climb 0.75 m");
-  check(small.stretches[3].size.rfind("8 x riser 9.4 cm", 0) == 0, "0.75 m down in risers no higher than 0.1 m is 8 risers of 9.4 cm (" + small.stretches[3].size + ")");
-  const double spawn = demo.robot()->getGeneralizedCoordinate()[0];
-  check(demo.start() == 2 && std::abs(spawn - (small.stretches[2].x0 - 3.0)) < 1e-9 && !demo.fallen(), "starting at STAIRS UP puts the robot 3 m before them, standing");
-  for (size_t k = 0; k < obstacles.size(); k++) {
-    std::vector<double> past = sizes;
-    past[k] = obstacles[k].max + 0.01;
-    check(refuses([&] { buildCourse(past, track); }), obstacles[k].name + ": a " + obstacles[k].quantity + " past training's largest is refused");
+  /// the panel's seed is the patch: the same seed draws the same random patch, another seed another, and resets keep it
+  const int stones = int(std::find(tracks.begin(), tracks.end(), Terrain::GroundType::PARKOUR_STONES) - tracks.begin());
+  demo.setPatch({stones, 5, true, 7});
+  const std::vector<double> seven = demo.terrain().heights;
+  for (int k = 0; k < 7; k++) demo.reset();
+  const bool kept = demo.terrain().heights == seven;
+  demo.setPatch({stones, 5, true, 8});
+  const bool differs = demo.terrain().heights != seven;
+  demo.setPatch({stones, 5, true, 7});
+  check(kept && differs && demo.terrain().heights == seven, "a random patch is its seed's, and resets keep it");
+  demo.setPatch({stones, 5, false, 7});
+  const std::vector<double> regular = demo.terrain().heights;
+  demo.setPatch({stones, 5, false, 8});
+  check(demo.terrain().heights == regular && regular != seven, "the regular patch ignores the seed");
+
+  /// the labels the scan reads: all five on a fenced track
+  demo.setPatch({stones, 5, false, 1});
+  const std::set<uint8_t> labels(demo.terrain().labels.begin(), demo.terrain().labels.end());
+  check(labels == std::set<uint8_t>{Terrain::OFF_TRAIL, Terrain::TRAIL, Terrain::START, Terrain::FINAL, Terrain::ILLEGAL}, "a fenced track paints all five labels");
+
+  /// the robot spawns at rest on its wheels and the first steps fail nothing
+  demo.setPatch({0, 0, false, 1});
+  bool standing = true;
+  for (int k = 0; k < 20; k++) standing &= demo.stepEpisode(demo.act()) == End::kRunning;
+  check(standing, "the robot spawns standing and its first 0.2 s end nothing");
+
+  /// an episode the robot survives times out at its length; the page then holds the end, its time frozen, and starts the next
+  demo.setPatch({0, 0, false, 1});
+  const int length = int(std::ceil(demo.episodeLength() / demo.controlDt() - 1e-9));
+  int steps = 0;
+  while (demo.end() == End::kRunning && steps < length + 10) {
+    demo.tick(0.5);
+    steps++;
   }
-  check(refuses([&] { buildCourse({0.3, 1.2}, track); }), "a course without a size for every obstacle is refused");
+  const bool timedOut = demo.end() == End::kTimeOut && steps == length && demo.reachedFinal() && demo.timeToFinal() < demo.episodeLength();
+  check(timedOut, "SLALOM level 0 times out after its " + std::to_string(length) + " steps, past reaching the final zone");
+  const double frozen = demo.episodeTime();
+  bool held = true;
+  for (int k = 0; k < 49; k++) {
+    demo.tick(0.5);
+    held &= demo.end() == End::kTimeOut && demo.episodeTime() == frozen;
+  }
+  demo.tick(0.5);
+  check(held && demo.end() == End::kRunning && demo.episodeTime() == 0.0 && !demo.reachedFinal(), "the page holds an ended episode for its hold and then resets");
 
-  demo.setRestitution(0.3);
-  demo.setCourse(buildCourse(sizes, track));
-  check(demo.restitution() == 0.3, "a new course keeps the chosen restitution");
-
-  const Motor region(demo.policy());
+  /// the operating region the panel draws is the one Environment::makeActuators gives the drives, at the bus voltage test mode runs
   const auto& actuators = demo.robot()->getActuators();
-  bool matches = !actuators.empty();
-  for (const auto& actuator : actuators) matches &= regionMatchesActuator(region, actuator) && region.busLow == actuator.motor.busVoltage;
+  bool matches = actuators.size() == size_t(kJoints);
+  for (const auto& actuator : actuators) matches &= regionMatchesActuator(demo.motor(), actuator) && demo.motor().busLow == actuator.motor.busVoltage;
   check(matches, "the panel's operating region is the one the sim's actuators clip to");
-  check(std::abs(region.peakJointTorque() - demo.torqueLimit()) < 1e-9, "the panel's peak torque is the policy's effort");
 
-  /// a wheel deep in the gap's pit is a fall, as Environment::trackPitFall has it
-  Eigen::VectorXd gc = demo.robot()->getGeneralizedCoordinate().e();
-  gc[0] = mid(small.stretches[1]);
-  gc[2] -= 0.5;
-  demo.robot()->setGeneralizedCoordinate(gc);
-  check(demo.fallReason() == "wheel in the pit", "a wheel 0.5 m down in the pit is a fall (" + demo.fallReason() + ")");
-
-  /// the drop is split into the fewest risers no higher than the asked one, so a short flight cannot end in one riser past training's range
-  const Course shortFlight = buildCourse({0.3, 1.2, 0.05, obstacles[3].max, 0.1, 0.1}, track);
-  check(shortFlight.stretches[3].size.rfind("2 x riser 12.5 cm", 0) == 0, "0.25 m down under a 16.8 cm riser is 2 risers of 12.5 cm (" + shortFlight.stretches[3].size + ")");
-
-  /// Environment::terrainRandomization draws the ground friction from U(0.4, 1.2), on the 35 degree slope from U(1.3 tan 35 deg, 2); setRestitutionCoeff
-  /// draws the coefficient in [0.2, 0.5) and its threshold from U(0.1, 0.8)
-  const Policy& p = demo.policy();
-  check(p.friction > 1.3 * std::tan(kStairMaxSlope) && p.friction < 1.2, "the exported ground friction lies inside every stretch's training range (" + std::to_string(p.friction) + ")");
-  check(p.restitution > 0.2 && p.restitution < 0.5 && p.restitutionThreshold > 0.1 && p.restitutionThreshold < 0.8,
-        "the exported restitution and its threshold lie inside training's ranges (" + std::to_string(p.restitution) + ", " + std::to_string(p.restitutionThreshold) + ")");
-
-  /// a held key at the largest key speed must not command past the sliders' range
-  demo.control(-kCommandVxMax, 2.0 * kCommandWzMax);
-  check(demo.command()[0] == kCommandVxMin && demo.command()[2] == kCommandWzMax, "a command past the sliders' range is held at its ends");
-
-  /// one course serves every listed policy, so their track blocks must agree
-  const std::string name = p.name, other = name + "_other_track";
-  const auto twin = std::filesystem::temp_directory_path() / ("raiway_core_test_" + std::to_string(std::random_device{}()));
-  std::filesystem::create_directories(twin / "policies" / name);
-  std::filesystem::create_directories(twin / "policies" / other);
-  std::filesystem::copy_file(rsc + "/policies/" + name + "/policy.txt", twin / "policies" / name / "policy.txt");
-  std::ofstream(twin / "policies.txt") << "default\t" << name << '\n' << name << "\ta\n" << other << "\tb\n";
-  /// the twin is the policy itself with its track's field k scaled, k = -1 leaving it as it is
-  const auto twinRefused = [&](int k) {
-    std::ifstream in(rsc + "/policies/" + name + "/policy.txt");
-    std::ofstream out(twin / "policies" / other / "policy.txt");
-    for (std::string line; std::getline(in, line);) {
-      if (line.rfind("track ", 0) == 0 && k >= 0) {
-        std::istringstream fields(line.substr(6));
-        line = "track";
-        double value;
-        for (int i = 0; fields >> value; i++) line += " " + std::to_string(i == k ? 0.9 * value : value);
-      }
-      out << line << '\n';
-    }
-    out.close();
-    return refuses([&] { loadPolicies(twin.string()); });
-  };
-  check(!twinRefused(-1), "two policies of one track block load together");
-  bool everyField = true;
-  for (int k = 0; k < 8; k++) everyField &= twinRefused(k);
-  std::filesystem::remove_all(twin);
-  check(everyField, "policies whose track blocks differ in any one field are refused");
-
-  std::cout << (failures ? "FAIL" : "PASS") << std::endl;
+  std::cout << (failures ? std::to_string(failures) + " checks failed" : "all checks passed") << std::endl;
   return failures ? 1 : 0;
 }

@@ -1,0 +1,144 @@
+seed: 3
+
+environment:
+  seed: 3
+  render: False
+  num_envs: 512
+  num_threads: 30
+  simulation_dt: 0.0025
+  control_dt: 0.01          # RAIWAY's drives run the policy at 100 Hz; the paper's bicycle runs at 50 Hz
+  episode:                  # every episode lasts this long unless it fails
+    max_time: 14.0          # a trail patch [s], and the critic's unit of time left
+    parkour_pace: 1.5       # a parkour track lasts its path to the final zone at this pace [m/s]; the paper's four tracks average 14 s
+  iteration_per_save: 500
+  iteration_per_log: 10
+  test_mode: False          # one fixed patch from testmap, no curriculum, no randomization, no observation noise
+  testmap:
+    type: PARKOUR_SLALOM    # any terrain.types name
+    difficulty: 0.5         # 0..1
+  visualize:
+    scan: False             # draw the 16 x 16 scan: blue where it reads trail, red where it does not
+    port: 8080              # the port rayrai_tcp_viewer connects to
+  action:
+    leg_scale: 0.4          # [rad] hip and knee position targets about the nominal pose, per unit of policy output
+    wheel_scale: 10.0       # [rad/s] wheel velocity target per unit of policy output (2.5 m/s at the tire)
+  scan:                     # the paper's two-layer semantic height scan
+    center_ahead: 2.0       # [m] the grid's centre ahead of the base, in the heading frame
+    resolution: 0.2         # [m] between its 16 x 16 points
+    height_noise: 0.08      # [m] uniform, per point and step
+    drift: 0.05             # [m] the map's offset from the true pose in x, y and z, drawn per episode
+    label_flip_prob: 0.04   # each point's label flips
+    label_block_prob: 0.2   # a random block of consecutive rows reads as non-trail
+    label_far_flip_prob: 0.2 # a trail point reads as non-trail with this probability in the farthest row, linearly down to 0 in the nearest
+  reward:                   # r = dt (w1 r1 + w2 r2 + w3 r3 + style), the paper's eq. 2 to 5 and table S4
+    exploration: 1.0        # w1: forward speed / v_min, saturating at 1, until the final zone
+    survival: 0.2           # w2: alive and on the trail
+    trackstand: 5.0         # w3: exp(-|base twist|_1) in the final zone
+    v_min: 2.0              # [m/s]
+    leg_action_rate: -1.0e-3   # on |e| + e^2 of the scaled action difference, as the paper's body joints
+    wheel_action_rate: -5.0e-6 # the paper's rear wheel
+    joint_vel: -1.0e-3      # leg joints
+    joint_power: -1.0e-7    # |e| + e^2 of velocity x torque, all joints
+  termination:              # besides these: upper-body contact with the terrain and an illegal zone under the base
+    joint_position_margin: 0.02   # [rad] a leg joint this close to its URDF limit ends the episode
+    joint_velocity_limit: 25.0    # [rad/s] the URDF's, on the leg joints
+  terrain:
+    grid_size: 0.04
+    platform_length: 10.0   # start and final platform of a trail patch
+    trail_length: 36.0
+    patch_width: 12.0
+    trail_width_easy: 2.4   # at difficulty 0
+    trail_width_hard: 1.4   # at difficulty 1; RAIWAY is 0.7 m wide
+    border: 0.6             # illegal band along the rim of every patch
+    trees: True
+    label_flip_prob: 0.08   # parkour tracks: a cell on a semantic boundary takes its neighbour's label
+    parkour_skew: 0.1       # parkour tracks: range of the random affine map
+    randomize: True         # False builds each type's canonical patch
+    types:                  # share of the envs per terrain; 0 leaves one out
+      STAIRS: 0.0
+      WAVES: 0.0
+      JUMPS: 0.0
+      DROPS: 0.0
+      ROCKS: 0.0
+      CURVES: 0.0
+      SKINNIES: 0.0
+      ROOTS: 0.0
+      RAMPS: 0.0
+      PARKOUR_SLALOM: 1.0
+      PARKOUR_BOXES: 1.0
+      PARKOUR_RAMPS: 1.0
+      PARKOUR_PLATFORM: 1.0
+      PARKOUR_GAPS: 1.0
+      PARKOUR_STAIRS: 1.0
+      PARKOUR_CURBS: 1.0
+      PARKOUR_STONES: 1.0
+      PARKOUR_BUMPS: 2.4
+      PARKOUR_SLOPES: 1.0
+      PARKOUR_CIRCUIT: 1.0
+      PARKOUR_MIXED: 1.0
+      PARKOUR_BENDS: 1.0
+      PARKOUR_STEPS: 2.4
+      PARKOUR_ROUGH_HILL: 2.4
+      PARKOUR_STEPS_INCLINE: 2.4
+      PARKOUR_TERRACES: 2.4
+  curriculum:
+    levels: 10              # difficulty = level / (levels - 1); reaching the final zone promotes, anything else demotes
+    initial_level_max: 0    # each env starts at a random level up to this
+    episodes_per_patch: 5   # an env whose level did not change still gets a new patch after this many episodes
+  randomization:            # the paper's table S5, drawn per episode; test mode runs the middle of each range
+    dynamics: True
+    observation_noise: True
+    friction_min: 0.5       # dynamic friction; the static one is drawn between it and friction_max
+    friction_max: 1.2
+    restitution_min: 0.0
+    restitution_max: 0.3
+    restitution_threshold: 0.1
+    mass_ratio_min: 0.9     # torso mass
+    mass_ratio_max: 1.1
+    com_range: 0.03         # [m] torso COM, each axis
+    push_velocity: 0.6      # [m/s] added to the base's x and y velocity
+    push_interval_min: 2.0  # [s]
+    push_interval_max: 12.0
+    external_force: 2.0     # [N] constant over the episode, each axis
+    external_torque: 2.0    # [Nm]
+    reset_height_max: 0.2   # [m] the robot is dropped from up to this far above the ground
+    reset_roll: 0.04        # [rad]
+    reset_speed_max: 2.0    # [m/s] forward speed at the start, which lets the policy find a stable forward motion at once
+    joint_friction_hfe_min: 0.5   # [Nm] Coulomb, around the 12/09 friction test; these stand in for the paper's 0 to 0.03 on the bicycle
+    joint_friction_hfe_max: 1.5
+    joint_friction_kfe_min: 0.4
+    joint_friction_kfe_max: 1.2
+    joint_friction_wheel_min: 0.8
+    joint_friction_wheel_max: 1.5
+    joint_damping_hfe_min: 0.1    # [Nm s/rad] viscous
+    joint_damping_hfe_max: 0.5
+    joint_damping_kfe_min: 0.2
+    joint_damping_kfe_max: 0.6
+    joint_damping_wheel_min: 0.0
+    joint_damping_wheel_max: 0.1
+  actuator:  # TQ RoboDrive ILM 115x25 (star-serial) behind a 7.15:1 reducer, clipped to its EM-MOR; the peak torque is the URDF effort (78 Nm, the drive's 45 A)
+    em_mor: True
+    gear_ratio: 7.15
+    torque_constant: 0.281      # Nm/A, datasheet kT (phase amplitude)
+    terminal_resistance: 0.140  # Ohm, datasheet RTT (line to line)
+    bus_voltage_min: 56.0       # V, drawn per episode; test mode keeps the minimum
+    bus_voltage_max: 63.0
+
+ppo:                          # Rudin et al. 2021 (rsl_rl), with the paper's table S1 where it differs
+  num_steps: 48               # per env and iteration: 0.48 s of experience, as the paper's 24 steps at 50 Hz
+  num_learning_epochs: 5
+  num_mini_batches: 4
+  learning_rate: 1.0e-3       # start of the KL-adaptive schedule
+  desired_kl: 0.01
+  gamma: 0.99                 # the paper's, per 50 Hz step: runner.py raises both to the power control_dt / discount_dt
+  lam: 0.95
+  discount_dt: 0.02
+  clip_param: 0.2
+  entropy_coef: 0.008         # the paper's value for the parkour tracks
+  value_loss_coef: 1.0
+  max_grad_norm: 1.0
+  init_noise_std: 1.0
+  total_iterations: 16000
+
+architecture:
+  hidden: [ 512, 512, 512 ]   # actor and critic alike

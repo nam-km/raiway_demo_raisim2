@@ -1,3 +1,0 @@
-default	2026-12-10-13-47-14-6263-MLP_20000
-2026-12-10-13-47-14-6263-MLP_20000	e2e, 16-D scan latent (20000 iterations)
-2026-12-10-13-47-14-6264-MLP_20000	e2e, 8-D scan latent (20000 iterations)

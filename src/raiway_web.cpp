@@ -1,18 +1,19 @@
-// Raiway in the browser: RaiSim and the end-to-end parkour policy run in WebAssembly on the page and Rayrai draws them on its canvas.
-// The panel and held arrow/WASD keys give the velocity command; the panel also sizes each obstacle of the mixed course.
+// Raiway in the browser: RaiSim, the UMV training environment and its policy run in WebAssembly on the page and Rayrai draws them.
+// The robot races the picked parkour track to its final zone on its own; the panel picks the track, its level and the patch.
 
 #include <algorithm>
 #include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
-#include <cstdlib>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
 #include "raiway_core.hpp"
 #include "rayrai/PhysicsSnapshot.hpp"
+#include "rayrai/helper.hpp"
 #if defined(__EMSCRIPTEN__)
 #include <emscripten.h>
 #endif
@@ -24,25 +25,25 @@ namespace {
 
 /// a stalled tab or a slow frame costs simulated time instead of making the next frame catch up
 constexpr double kMaxStepPerFrame = 0.1;
+/// an ended episode stays in view this long before the next starts
+constexpr double kHold = 1.5;
 constexpr double kPlotSeconds = 5.0, kRegionSeconds = 2.0;
 constexpr float kPlotWidth = 190.0f, kPlotHeight = 44.0f, kRegionHeight = 100.0f;
 /// in CSS pixels
 constexpr float kFontSize = 16.0f;
 const std::array<std::pair<const char*, ImU32>, 3> kJointGroups{
     {{"hip", IM_COL32(70, 130, 245, 255)}, {"knee", IM_COL32(235, 95, 65, 255)}, {"wheel", IM_COL32(60, 190, 110, 255)}}};
+const std::array<std::pair<const char*, Terrain::Label>, 5> kLegend{
+    {{"start", Terrain::START}, {"trail", Terrain::TRAIL}, {"final zone", Terrain::FINAL}, {"illegal", Terrain::ILLEGAL}, {"off-trail", Terrain::OFF_TRAIL}}};
+/// Terrain::colors' label colours, indexed by Terrain::Label
+const std::array<ImU32, 5> kLabelColors{IM_COL32(95, 150, 85, 255), IM_COL32(235, 45, 45, 255), IM_COL32(245, 225, 50, 255), IM_COL32(235, 55, 225, 255),
+                                        IM_COL32(45, 70, 235, 255)};
 
-/// size k is courseObstacles' obstacle k in metres; a slider reaches it once released
+/// the patch the panel shows; the level and the seed reach `patch` once their widget is released
 struct Controls {
-  std::vector<float> sizeSlider, size;
-  /// the keys are a joystick with two positions: held commands these, released commands zero
-  float maxVx = 2.0f, maxWz = 1.0f;
-  float restitution = 0.0f;
-  int start = 0, policy = 0;
+  Patch patch;
+  int levelSlider = 0, seedField = 1;
   bool paused = false, showScan = false;
-};
-
-struct Readout {
-  double vx = 0.0, wz = 0.0, realTime = 1.0;
 };
 
 /// The last kPlotSeconds of joint velocities, applied and requested torques (rows of 6 each), one sample per control step.
@@ -103,7 +104,7 @@ void plotJoint(const char* title, const JointHistory& h, int row, ImU32 color, c
   ImGui::EndGroup();
 }
 
-/// One joint pair's requested torque against the policy's EM-MOR: the actuators clip the applied torque to that region, so only the request shows what the motors could not give.
+/// One joint pair's requested torque against the EM-MOR: the actuators clip the applied torque to that region, so only the request shows what the motors could not give.
 void plotRegion(const char* title, const JointHistory& h, int joint, ImU32 color, float width, const Motor& motor) {
   const int requested = 2 * kJoints + joint;
   const int window = std::min(h.count, int(std::lround(kRegionSeconds / kPlotSeconds * h.length)));
@@ -156,62 +157,90 @@ void plotRegion(const char* title, const JointHistory& h, int joint, ImU32 color
   ImGui::EndGroup();
 }
 
-/// Size edits reach c.size only once the slider is released, since every change rebuilds the course.
-void drawPanel(Controls& c, const RaiwayDemo& demo, const Readout& r, const JointHistory& h, bool& reset) {
+/// the label colours the terrain is painted in, as the training viewer paints them
+void drawLegend() {
+  const float box = ImGui::GetFontSize() * 0.8f;
+  for (size_t k = 0; k < kLegend.size(); k++) {
+    if (k) ImGui::SameLine(0.0f, 10.0f);
+    const ImVec2 p = ImGui::GetCursorScreenPos();
+    const float lift = 0.5f * (ImGui::GetTextLineHeight() - box);
+    ImGui::GetWindowDrawList()->AddRectFilled(ImVec2(p.x, p.y + lift), ImVec2(p.x + box, p.y + lift + box), kLabelColors[kLegend[k].second], 2.0f);
+    ImGui::Dummy(ImVec2(box, ImGui::GetTextLineHeight()));
+    ImGui::SameLine(0.0f, 4.0f);
+    ImGui::TextUnformatted(kLegend[k].first);
+  }
+}
+
+/// The level and the seed reach c.patch only once released, since every change rebuilds the patch.
+void drawPanel(Controls& c, const UmvDemo& demo, double realTime, const JointHistory& h, bool& reset) {
   ImGui::SetNextWindowPos(ImVec2(12, 12), ImGuiCond_FirstUseEver);
   ImGui::SetNextWindowBgAlpha(0.85f);
-  ImGui::Begin("Raiway", nullptr, ImGuiWindowFlags_AlwaysAutoResize);
+  ImGui::Begin("Raiway trail racing (UMV)", nullptr, ImGuiWindowFlags_AlwaysAutoResize);
 #if defined(__EMSCRIPTEN__)
   if (ImGui::Button("Terrain page")) emscripten_run_script("window.location.href = '../'");
   ImGui::SameLine();
-  if (ImGui::Button("Parkour experts page")) emscripten_run_script("window.location.href = '../voxel_expert/'");
+  if (ImGui::Button("Parkour experts")) emscripten_run_script("window.location.href = '../voxel_expert/'");
+  ImGui::SameLine();
+  if (ImGui::Button("End-to-end parkour")) emscripten_run_script("window.location.href = '../parkour_e2e/'");
 #endif
-  ImGui::TextUnformatted("Policy");
-  ImGui::SetNextItemWidth(2.0f * kPlotWidth + ImGui::GetStyle().ItemSpacing.x);
-  if (ImGui::BeginCombo("##policy", demo.policies()[c.policy].label.c_str())) {
-    for (int i = 0; i < int(demo.policies().size()); i++)
-      if (ImGui::Selectable(demo.policies()[i].label.c_str(), i == c.policy)) c.policy = i;
-    ImGui::EndCombo();
-  }
-  const auto obstacles = demo.obstacles();
-  for (size_t k = 0; k < obstacles.size(); k++) {
-    const std::string label = obstacles[k].name + " " + obstacles[k].quantity + " [m]";
-    ImGui::SliderFloat(label.c_str(), &c.sizeSlider[k], float(obstacles[k].min), float(obstacles[k].max), "%.2f", ImGuiSliderFlags_AlwaysClamp);
-    if (ImGui::IsItemDeactivatedAfterEdit()) c.size[k] = c.sizeSlider[k];
-  }
-  ImGui::TextDisabled("each over training's range, level 0 to 1;\nHEIGHT_MAP and SLOPE stay at level 1");
-  if (ImGui::BeginCombo("Start at", demo.course().stretches[c.start].name.c_str())) {
-    for (int i = 0; i < int(demo.course().stretches.size()); i++)
-      if (ImGui::Selectable(demo.course().stretches[i].name.c_str(), i == c.start)) c.start = i;
-    ImGui::EndCombo();
-  }
-  ImGui::SliderFloat("Restitution", &c.restitution, 0.0f, 0.5f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+  const float fullWidth = 2.0f * kPlotWidth + ImGui::GetStyle().ItemSpacing.x;
+  ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + fullWidth);
+  ImGui::TextUnformatted("Autonomous: no command. The policy reads a height and label scan ahead of it, races to the final zone and stands there.");
+  ImGui::PopTextWrapPos();
+  drawLegend();
   ImGui::Separator();
-  ImGui::SliderFloat("Forward speed vx [m/s]", &c.maxVx, 0.0f, float(kCommandVxMax), "%.2f");
-  ImGui::SliderFloat("Yaw rate wz [rad/s]", &c.maxWz, 0.0f, float(kCommandWzMax), "%.2f");
+  const auto& tracks = demo.tracks();
+  ImGui::SetNextItemWidth(0.5f * fullWidth);
+  if (ImGui::BeginCombo("Track", UmvDemo::trackName(tracks[c.patch.track]).c_str())) {
+    for (int i = 0; i < int(tracks.size()); i++)
+      if (ImGui::Selectable(UmvDemo::trackName(tracks[i]).c_str(), i == c.patch.track)) c.patch.track = i;
+    ImGui::EndCombo();
+  }
+  ImGui::SetNextItemWidth(0.5f * fullWidth);
+  ImGui::SliderInt("Level", &c.levelSlider, 0, demo.levels() - 1, "%d", ImGuiSliderFlags_AlwaysClamp);
+  if (ImGui::IsItemDeactivatedAfterEdit()) c.patch.level = c.levelSlider;
+  int random = c.patch.random ? 1 : 0;
+  ImGui::RadioButton("Regular patch", &random, 0);
+  ImGui::SameLine();
+  ImGui::RadioButton("Random, seed", &random, 1);
+  c.patch.random = random == 1;
+  ImGui::SameLine();
+  ImGui::SetNextItemWidth(110.0f);
+  ImGui::BeginDisabled(!c.patch.random);
+  ImGui::InputInt("##seed", &c.seedField);
+  c.seedField = std::max(c.seedField, 0);
+  if (ImGui::IsItemDeactivatedAfterEdit()) c.patch.seed = unsigned(c.seedField);
+  ImGui::EndDisabled();
   reset |= ImGui::Button("Reset (R)");
   ImGui::SameLine();
   ImGui::Checkbox("Pause", &c.paused);
   ImGui::SameLine();
   ImGui::Checkbox("Height scan", &c.showScan);
   ImGui::Separator();
-  const Course::Stretch& stretch = demo.course().stretchAt(demo.robot()->getGeneralizedCoordinate()[0]);
-  ImGui::Text("%s  %s", stretch.name.c_str(), stretch.size.c_str());
-  ImGui::Text("Command    vx %+.2f m/s   wz %+.2f rad/s", std::clamp(r.vx, kCommandVxMin, kCommandVxMax), std::clamp(r.wz, -kCommandWzMax, kCommandWzMax));
-  ImGui::Text("Measured   vx %+.2f m/s   wz %+.2f rad/s", demo.bodyLinVel()[0], demo.bodyAngVel()[2]);
-  ImGui::Text("Real-time  %.2fx", r.realTime);
-  const float fullWidth = 2.0f * kPlotWidth + ImGui::GetStyle().ItemSpacing.x;
+
+  const Patch& p = demo.patch();
+  ImGui::Text("%s level %d (d = %.2f), %s", UmvDemo::trackName(tracks[p.track]).c_str(), p.level, double(p.level) / (demo.levels() - 1),
+              p.random ? ("random patch, seed " + std::to_string(p.seed)).c_str() : "regular patch");
+  ImGui::Text("Episode    %.1f s: the %.1f m path at %.1f m/s", demo.episodeLength(), demo.pathLength(), demo.parkourPace());
+  ImGui::Text("Elapsed    %.2f s", demo.episodeTime());
+  if (demo.reachedFinal()) ImGui::Text("Final zone reached in %.2f s", demo.timeToFinal());
+  else ImGui::TextDisabled("Final zone not reached yet");
+  if (demo.end() == End::kFailed) ImGui::TextColored(ImVec4(1.0f, 0.45f, 0.4f, 1.0f), "Failed: %s", UmvDemo::failName(demo.controller().failCause()));
+  else if (demo.end() == End::kTimeOut) ImGui::TextColored(ImVec4(0.5f, 0.9f, 0.55f, 1.0f), "Time is up");
+  else ImGui::TextDisabled("Running");
+  ImGui::Text("Speed      %+.2f m/s forward", demo.bodyLinVel()[0]);
+  ImGui::Text("Real-time  %.2fx", realTime);
   if (ImGui::CollapsingHeader("Joint Vel & Torque", ImGuiTreeNodeFlags_DefaultOpen)) {
     ImGui::TextDisabled("last 5 s, left leg light, right leg dark");
     for (int j = 0; j < 3; j++) {
       const std::string name = kJointGroups[j].first;
       plotJoint((name + " velocity").c_str(), h, j, kJointGroups[j].second, "rad/s", 0.0);
       ImGui::SameLine();
-      plotJoint((name + " torque").c_str(), h, kJoints + j, kJointGroups[j].second, "N\xC2\xB7m", demo.torqueLimit());
+      plotJoint((name + " torque").c_str(), h, kJoints + j, kJointGroups[j].second, "N\xC2\xB7m", demo.motor().peakJointTorque());
     }
   }
   if (ImGui::CollapsingHeader("Motor Operating Region", ImGuiTreeNodeFlags_DefaultOpen)) {
-    const Motor motor(demo.policy());
+    const Motor& motor = demo.motor();
     ImGui::TextDisabled("requested PD torque vs ILM 115x25 x %g at %g N\xC2\xB7m\n%g V solid, %g V dashed, red: outside the %g V region, 2 s", motor.gearRatio,
                         motor.peakJointTorque(), motor.busLow, motor.busHigh, motor.busLow);
     const float width = (fullWidth - 2.0f * ImGui::GetStyle().ItemSpacing.x) / 3.0f;
@@ -220,16 +249,39 @@ void drawPanel(Controls& c, const RaiwayDemo& demo, const Readout& r, const Join
       plotRegion(kJointGroups[j].first, h, j, kJointGroups[j].second, width, motor);
     }
   }
-  ImGui::TextDisabled("Arrows or W/A/S/D drive at the speed and yaw rate above\nwhile held and stop when released. R resets.\nDrag to orbit the camera, wheel to zoom.");
+  ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + fullWidth);
+  ImGui::TextDisabled("This first UMV policy saturates its actions and arrives in an odd scissor pose; a retrained policy will replace it.");
+  ImGui::TextDisabled("An episode resets on its own %.1f s after it ends. R resets. Drag to orbit the camera, wheel to zoom.", kHold);
+  ImGui::TextDisabled("Policy: %s (%s)", demo.policy().label.c_str(), demo.policy().checkpoint.c_str());
+  ImGui::PopTextWrapPos();
   ImGui::End();
 }
 
-/// bottom left, since the page's license notice takes the bottom right
-void drawPolicyNote(const Policy& p) {
-  const std::string text = "policy " + p.label + "  (" + p.name + ")";
-  const float size = 0.85f * ImGui::GetFontSize();
-  const ImVec2 at(12.0f, ImGui::GetIO().DisplaySize.y - size - 10.0f);
-  ImGui::GetForegroundDrawList()->AddText(ImGui::GetFont(), size, at, IM_COL32(25, 25, 30, 140), text.c_str());
+/// rayrai's snapshots drop a heightmap's colour map, so the labelled terrain is rayrai's own heightmap mesh coloured with the nearest sample's label
+void showLabelledTerrain(raisin::RayraiWindow& viewer, raisim::HeightMap& map) {
+  static const std::string name = "labelled terrain";
+  if (viewer.findVisualObject(name)) viewer.removeVisualObject(name);
+  const auto& colours = map.getColorMap();
+  const int nx = int(map.getXSamples()), ny = int(map.getYSamples());
+  const auto sample = [](double at, double centre, double size, int n) { return std::clamp(int(std::lround((at - centre + 0.5 * size) / size * (n - 1))), 0, n - 1); };
+  auto meshes = std::make_shared<std::vector<std::shared_ptr<OpenGLMesh>>>();
+  const raisin::MeshList source = raisin::GenMeshHeightmapRaisim(&map);
+  for (const auto& mesh : *source) {
+    std::vector<Vertex> vertices = mesh->vertices;
+    for (auto& v : vertices) {
+      const raisim::ColorRGB& c =
+          colours[size_t(sample(v.Position.y, map.getCenterY(), map.getYSize(), ny)) * nx + sample(v.Position.x, map.getCenterX(), map.getXSize(), nx)];
+      v.Color = glm::vec4(c.r / 255.0f, c.g / 255.0f, c.b / 255.0f, 1.0f);
+    }
+    auto painted = std::make_shared<OpenGLMesh>(std::move(vertices), std::vector<unsigned int>(mesh->indices));
+    painted->material = mesh->material;
+    painted->material.useVertexColorAsAlbedo = true;
+    painted->material.vertexColorIsSrgb = true;
+    meshes->push_back(painted);
+  }
+  const Eigen::Vector3d at = map.getPosition();
+  viewer.addVisualCustomMesh(name, meshes, glm::vec4(1.0f), false)->setPosition(at.x(), at.y(), at.z());
+  viewer.setObjectHidden(&map, true);
 }
 
 /// rasterizes the font at the framebuffer's pixels per point, so the text stays sharp on HiDPI screens and when zoomed
@@ -247,14 +299,16 @@ void loadFont(const std::string& file, float pixelRatio) {
 
 int main() {
   const std::string rsc = RAIWAY_RSC;
-  raisim::World world(rsc + "/raiway.rscene");
-  RaiwayDemo demo(rsc, world);
+  /// the page opens on a track the policy finishes
+  UmvDemo demo(rsc, false, Terrain::GroundType::PARKOUR_STAIRS, 3);
+  Controls controls;
+  controls.patch = demo.patch();
+  controls.levelSlider = controls.patch.level;
+  raisim::World& world = demo.world();
 
   ExampleApp app;
-  if (!app.init("Raiway parkour on RaiSim", 1280, 720)) return 1;
+  if (!app.init("Raiway trail racing on RaiSim", 1280, 720)) return 1;
   ImGui::GetIO().IniFilename = nullptr;
-  /// the arrow keys drive the robot, so they must not also move the panel's focus or its sliders
-  ImGui::GetIO().ConfigFlags &= ~ImGuiConfigFlags_NavEnableKeyboard;
   const std::string fontFile = rsc + "/fonts/Roboto-Medium.ttf";
   float fontPixelRatio = 0.0f;
   {
@@ -263,24 +317,17 @@ int main() {
     raisin::RayraiWindow viewer(std::make_shared<raisim::World>(), 1280, 720);
     viewer.setRenderQualitySettings(raisin::RayraiWindow::defaultRenderQualitySettings(raisin::RayraiWindow::RenderQualityPreset::Balanced));
     auto& camera = viewer.getCamera();
-    camera.position = {-2.0f, -2.6f, 1.9f};
-    camera.yaw = 52.0f;
-    camera.pitch = -22.0f;
+    camera.position = {-2.5f, -3.0f, 2.4f};
+    camera.yaw = 50.0f;
+    camera.pitch = -25.0f;
     camera.setTargetObject(demo.robot());
 
-    auto scan = viewer.addInstancedVisuals("scan points", raisim::Shape::Sphere, {0.03f, 0.03f, 0.03f}, {1.0f, 0.4f, 0.1f, 1.0f},
-                                           {1.0f, 0.4f, 0.1f, 1.0f});
-    /// the page starts as the demo does: every obstacle at its terrain's level 1
-    Controls controls;
-    for (double size : demo.largestSizes()) controls.sizeSlider.push_back(float(size));
-    controls.size = controls.sizeSlider;
-    controls.restitution = float(demo.restitution());
-    Controls applied = controls;
-    Readout readout;
+    /// the training viewer's scan colours: blue where the scan reads trail, red where it does not
+    auto scan = viewer.addInstancedVisuals("scan points", raisim::Shape::Box, {0.04f, 0.04f, 0.04f}, {0.0f, 0.3f, 1.0f, 1.0f}, {1.0f, 0.0f, 0.0f, 1.0f});
+    std::optional<Patch> shownPatch;
+    double realTime = 1.0;
     JointHistory history;
-    history.clear(demo.policy().conDt);
-    bool controlDue = true;
-    int tick = 0;
+    history.clear(demo.controlDt());
     double owed = 0.0, windowWall = 0.0, windowSim = 0.0;
     using Clock = std::chrono::steady_clock;
     auto last = Clock::now();
@@ -296,67 +343,39 @@ int main() {
       app.beginFrame();
       const auto viewport = app.beginViewport();
 
-      readout.vx = readout.wz = 0.0;
-      bool reset = false;
-      if (!ImGui::GetIO().WantTextInput) {
-        const auto down = [](ImGuiKey a, ImGuiKey b) { return ImGui::IsKeyDown(a) || ImGui::IsKeyDown(b); };
-        const double forward = double(down(ImGuiKey_UpArrow, ImGuiKey_W)) - double(down(ImGuiKey_DownArrow, ImGuiKey_S));
-        const double turn = double(down(ImGuiKey_LeftArrow, ImGuiKey_A)) - double(down(ImGuiKey_RightArrow, ImGuiKey_D));
-        readout.vx = forward * controls.maxVx;
-        readout.wz = turn * controls.maxWz;
-        reset = ImGui::IsKeyPressed(ImGuiKey_R, false);
-      }
-
+      bool reset = !ImGui::GetIO().WantTextInput && ImGui::IsKeyPressed(ImGuiKey_R, false);
       if (controls.paused) owed = 0.0;
-      const double simStart = world.getWorldTime();
-      for (; owed >= world.getTimeStep(); owed -= world.getTimeStep()) {
-        if (controlDue) {
-          demo.control(readout.vx, readout.wz);
-          controlDue = false;
-        }
-        demo.applyPd();
-        world.integrate();
-        if (++tick % demo.substeps() == 0) {
-          history.record(demo.jointVelocity(), demo.jointTorque(), demo.requestedJointTorque());
-          if (demo.checkEpisode()) history.clear(demo.policy().conDt);
-          controlDue = true;
-        }
+      int steps = 0;
+      for (; owed >= demo.controlDt(); owed -= demo.controlDt(), steps++) {
+        const bool running = demo.end() == End::kRunning;
+        demo.tick(kHold);
+        history.record(demo.jointVelocity(), demo.jointTorque(), demo.requestedJointTorque());
+        if (!running && demo.end() == End::kRunning) history.clear(demo.controlDt());
       }
-      windowSim += world.getWorldTime() - simStart;
+      windowSim += steps * demo.controlDt();
       windowWall += elapsed;
       if (windowWall >= 0.5) {
-        readout.realTime = windowSim / windowWall;
+        realTime = windowSim / windowWall;
         windowSim = windowWall = 0.0;
       }
 
       viewer.applyPhysicsSnapshot(snapshots.capture(world));
-      const auto& points = demo.scanPoints();
-      const size_t shown = controls.showScan ? points.size() : 0;
+      if (!(shownPatch == demo.patch())) showLabelledTerrain(viewer, demo.heightMap());
+      shownPatch = demo.patch();
+      const size_t shown = controls.showScan ? Controller::scanN_ : 0;
       if (scan->count() != shown) scan->resize(shown);
-      for (size_t i = 0; i < shown; i++) scan->setPosition(i, glm::vec3(points[i].x(), points[i].y(), points[i].z()));
+      for (size_t i = 0; i < shown; i++) {
+        const Eigen::Vector3d& point = demo.controller().scanPoint_[i];
+        scan->setPosition(i, glm::vec3(point.x(), point.y(), point.z()));
+        scan->setColorWeight(i, demo.controller().scanOnTrail_[i] ? 0.0f : 1.0f);
+      }
       app.endViewport(viewer, viewport, true, false);
 
-      drawPanel(controls, demo, readout, history, reset);
-      drawPolicyNote(demo.policy());
-      const bool courseChanged = controls.size != applied.size, restarted = courseChanged || controls.start != applied.start || controls.policy != applied.policy;
-      if (controls.policy != applied.policy) demo.setPolicy(controls.policy);
-      if (courseChanged) {
-        /// a float slider at its end can sit a rounding error past the range the course accepts
-        const auto obstacles = demo.obstacles();
-        std::vector<double> sizes;
-        for (size_t k = 0; k < obstacles.size(); k++) sizes.push_back(std::clamp(double(controls.size[k]), obstacles[k].min, obstacles[k].max));
-        demo.setCourse(buildCourse(sizes, demo.policy().track), controls.start);
-      }
-      else if (controls.start != applied.start) demo.setStart(controls.start);
+      drawPanel(controls, demo, realTime, history, reset);
+      const bool patchChanged = !(controls.patch == demo.patch());
+      if (patchChanged) demo.setPatch(controls.patch);
       else if (reset) demo.reset();
-      /// a new episode starts on a control step, as in training
-      if (restarted || reset) {
-        controlDue = true;
-        tick = 0;
-        history.clear(demo.policy().conDt);
-      }
-      if (controls.restitution != applied.restitution) demo.setRestitution(controls.restitution);
-      applied = controls;
+      if (patchChanged || reset) history.clear(demo.controlDt());
       app.endFrame();
     }
   }
