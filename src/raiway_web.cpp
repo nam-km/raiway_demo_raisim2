@@ -177,7 +177,7 @@ void drawPanel(Controls& c, const UmvDemo& demo, double realTime, const JointHis
   ImGui::SetNextWindowBgAlpha(0.85f);
   ImGui::Begin("Raiway trail racing (UMV)", nullptr, ImGuiWindowFlags_AlwaysAutoResize);
 #if defined(__EMSCRIPTEN__)
-  if (ImGui::Button("Terrain page")) emscripten_run_script("window.location.href = '../'");
+  if (ImGui::Button("Main page")) emscripten_run_script("window.location.href = '../'");
   ImGui::SameLine();
   if (ImGui::Button("Parkour experts")) emscripten_run_script("window.location.href = '../voxel_expert/'");
   ImGui::SameLine();
