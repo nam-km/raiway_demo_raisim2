@@ -32,6 +32,11 @@ jobs:
         with:
           ref: parkour_e2e
           path: e2e
+      # the umv branch's page is published under /umv/ of the same site
+      - uses: actions/checkout@v4
+        with:
+          ref: umv
+          path: umv
       - id: pages
         uses: actions/configure-pages@v5
       # Emscripten with the SDL2 and zlib ports it builds on first use; saved by the first run that misses
@@ -68,6 +73,14 @@ jobs:
           source ~/emsdk/emsdk_env.sh
           e2e/web/build_site.sh
           cp -r e2e/build-web/site build-web/site/parkour_e2e
+      - name: Build the umv page
+        env:
+          RAIWAY_WEB_URL: ${{ steps.pages.outputs.base_url }}/umv/
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          source ~/emsdk/emsdk_env.sh
+          umv/web/build_site.sh
+          cp -r umv/build-web/site build-web/site/umv
       - uses: actions/upload-pages-artifact@v3
         with:
           path: build-web/site
