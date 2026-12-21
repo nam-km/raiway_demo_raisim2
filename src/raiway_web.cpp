@@ -186,7 +186,7 @@ void drawPanel(Controls& c, const RaiwayDemo& demo, const Readout& r, const Join
   if (ImGui::Button("Parkour e2e page")) emscripten_run_script("window.location.href = './parkour_e2e/'");
   /// and the umv branch's trail racing
   ImGui::SameLine();
-  if (ImGui::Button("Trail racing (UMV) page")) emscripten_run_script("window.location.href = './umv/'");
+  if (ImGui::Button("UMV-style")) emscripten_run_script("window.location.href = './umv/'");
 #endif
   ImGui::TextUnformatted("Policy");
   ImGui::SetNextItemWidth(2.0f * kPlotWidth + ImGui::GetStyle().ItemSpacing.x);
