@@ -1,0 +1,17 @@
+name: Redeploy the site after a push to voxel_expert
+
+on:
+  push:
+    branches: [voxel_expert]
+
+permissions:
+  actions: write
+
+jobs:
+  dispatch:
+    runs-on: ubuntu-latest
+    steps:
+      # main's Pages workflow builds every branch's page into one site, so a push here only has to start it
+      - run: gh workflow run pages.yml --ref main --repo "$GITHUB_REPOSITORY"
+        env:
+          GH_TOKEN: ${{ github.token }}

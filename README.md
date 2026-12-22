@@ -58,8 +58,9 @@ python3 build-web/webassembly-sdk-2.21.0/share/rayrai/web/serve.py --directory b
 ```
 
 `main`'s Pages workflow (`.github/workflows/pages.yml`, Pages source "GitHub Actions") builds this branch's page into
-`/voxel_expert/` of the site on every push to `main` or when run by hand. The page needs cross-origin isolation, which
-the SDK's `isolation-worker.js` provides on GitHub Pages.
+`/voxel_expert/` of the site on every push to `main` or when run by hand. A push here starts that workflow
+(`.github/workflows/redeploy.yml`), so the page follows this branch a few minutes later. The page needs cross-origin
+isolation, which the SDK's `isolation-worker.js` provides on GitHub Pages.
 
 The SDK's license (`build-web/site/raisim-license.txt`) lets academic users distribute programs built with it, for
 academic purposes only, and requires the notice the page shows; the SDK itself is never committed or published.
