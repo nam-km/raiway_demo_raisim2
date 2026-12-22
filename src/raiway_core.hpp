@@ -21,9 +21,10 @@ namespace raiway {
 constexpr double kGrid = 0.02;
 constexpr double kWheelRadius = 0.254, kTireOffset = 0.09745, kWheelHalfWidth = 0.026, kBaseHeight = 0.814;
 constexpr int kJoints = 6, kObHead = 28;
-/// the body grid (SegwayController::updateHeightScan): per side 2 lines x 53 points from 1 m behind to 3 m ahead of the base, along its yaw heading
-constexpr int kLinePoints = 53, kGridLines = 2, kGridDim = 2 * kGridLines * kLinePoints;
-constexpr double kLineBack = 1.0, kLineFront = 3.0, kScanClip = 2.0;
+/// the body grid (SegwayController::updateHeightScan): per side 2 lines of points 0.1 m apart from 1 m behind to 4 m ahead of the base, along its yaw heading
+constexpr double kLineBack = 1.0, kLineFront = 4.0, kScanClip = 2.0;
+constexpr int kLinePointsPerMetre = 10, kLinePoints = int((kLineBack + kLineFront) * kLinePointsPerMetre) + 1;
+constexpr int kGridLines = 2, kGridDim = 2 * kGridLines * kLinePoints;
 /// the tire lines (SegwayController::updateLineScan): 16 points per tire along the arc its commanded velocity drives it on
 constexpr int kTirePoints = 16, kTireAt = kObHead + kGridDim, kObDim = kTireAt + 2 * kTirePoints;
 constexpr double kTireLookMin = 0.2, kTireLookMax = 1.0, kTireLookBack = 0.2, kTireLookTime = 0.8;
@@ -36,7 +37,9 @@ constexpr double kCommandVxMin = -2.0, kCommandVxMax = 4.5, kCommandWzMax = 2.0;
 constexpr double kFrictionSmoothing = 0.1;
 /// the stair terrains' steepest flight, and SLOPE's angle at level 1
 constexpr double kStairMaxSlope = 35.0 * M_PI / 180.0;
-constexpr double kStairDownTread = 0.24;
+/// STAIRS_DOWN treads are U(floor, floor + spread), the floor widening past 0.16 m where a riser would make the flight steeper than 35 deg
+constexpr double kStairDownTreadSpread = 0.16;
+inline double stairDownTreadFloor(double riser) { return std::max(riser / std::tan(kStairMaxSlope), 0.16); }
 
 /// cfg.yaml's track block, which sizes GAPS and BOXES over the terrain level
 struct Track {
@@ -54,7 +57,7 @@ std::vector<Obstacle> courseObstacles(const Track& t) {
   return {{"BOXES", "box height", t.boxMin, t.boxMax},
           {"GAPS", "gap width", t.gapMin, t.gapMax},
           {"STAIRS UP", "riser height", 0.02, 0.4},
-          {"STAIRS DOWN", "riser height", 0.02, std::tan(kStairMaxSlope) * kStairDownTread},
+          {"STAIRS DOWN", "riser height", 0.02, 0.4},
           {"TUK", "curb height", 0.02, 0.4},
           {"HOLES", "stone height", 0.05, 0.3}};
 }
@@ -152,15 +155,16 @@ Course buildCourse(const std::vector<double>& sizes, const Track& track, unsigne
   const double top = z;
   flat(run, top);
 
-  /// stairs down: STAIRS_DOWN's 0.24 m treads, the drop split evenly into the fewest steps no higher than the asked riser
+  /// stairs down: the drop split evenly into the fewest steps no higher than the asked riser, on the middle of STAIRS_DOWN's treads for that riser
   const int steps = std::max(1, int(std::ceil(top / sizes[3] - 1e-9)));
+  const double downTread = stairDownTreadFloor(top / steps) + 0.5 * kStairDownTreadSpread;
   start = x;
   for (int k = 0; k < steps; k++) {
     plate(x, z, z - top / steps);
     z -= top / steps;
-    ramp(k < steps - 1 ? kStairDownTread : 0.0, z, 0.0);
+    ramp(k < steps - 1 ? downTread : 0.0, z, 0.0);
   }
-  std::snprintf(text, sizeof(text), "%d x riser %.1f cm, tread %.2f m", steps, 100.0 * top / steps, kStairDownTread);
+  std::snprintf(text, sizeof(text), "%d x riser %.1f cm, tread %.2f m", steps, 100.0 * top / steps, downTread);
   stretch("STAIRS DOWN", start);
   flat(run, 0.0);
 

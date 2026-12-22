@@ -15,10 +15,10 @@ from the same controller code:
 
 | Stretch | Size the panel sets | Training's range (terrain level 0 to 1) |
 |---|---|---|
-| BOXES | box height | 0.1 to 1.0 m |
+| BOXES | box height | 0.2 to 1.0 m |
 | GAPS | gap width (the pit deepens with it, to 1 m) | 0.4 to 4.0 m |
 | STAIRS UP | riser height of 5 steps | 0.02 to 0.40 m |
-| STAIRS DOWN | riser height on 0.24 m treads, back down to the ground in the fewest risers no higher | 0.02 to 0.17 m |
+| STAIRS DOWN | riser height, back down to the ground in the fewest risers no higher, on treads that keep the flight at 35° or under | 0.02 to 0.40 m |
 | TUK | height of 3 curbs | 0.02 to 0.40 m |
 | HOLES | stone height (the holes deepen and the stones roll with it) | 0.05 to 0.30 m |
 | HEIGHT_MAP | fixed at level 1 | 0.7 m peak to peak |
@@ -31,7 +31,7 @@ The arrow keys (or W/A/S/D) are a joystick with two positions: held, ↑/↓ com
 (default 2.0 m/s, backward at most 2 m/s) and ←/→ the *Yaw rate wz* (default 1.0 rad/s); released, the command is
 zero. R resets. Raise *Forward speed vx* for the gap: at level 1 training commands about 2 m/s at the box and 4.4 m/s at the
 gap, and no faster than 1.5 m/s on the stairs, curbs and stones. A fall (a contact other than wheels and shanks, tilt past 60°, or a wheel in the gap's pit) resets after a
-second, leaving the map at once. Orange spheres are the actor's scans (a body grid of 4 lines and a line per tire),
+second, leaving the map at once. Orange spheres are the actor's scans (a body grid of 4 lines from 1 m behind the base to 4 m ahead, and a line per tire),
 hidden until *Height scan* is ticked. The page also shows the command, the measured body velocity, the real-time
 factor, the joints' velocity and torque over the last 5 s, and the requested PD torque against the motor operating
 region (EM-MOR) the policy's actuators clip to.
@@ -78,6 +78,10 @@ It writes `policies/<run>_<iteration>/policy.txt` and its line in `policies.txt`
 frozen scan encoder (the VAE's posterior mean over the body grid), the actor that reads its latent, the actuators, the
 ground friction, restitution and joint losses at the middle of the ranges training draws them from, and the `track`
 block that sizes the box and the gap. Rebuild the page after an export.
+
+The page runs `33_vae16_4m_overtable_progress_boxcorner45_seed3_50k/full_50000.pt`: commanded 2.5 m/s it crosses a 2.56 m
+gap that the earlier 20000-iteration policies fell into, since it is trained to find the take-off speed under a command
+down to a third of it. A policy of the earlier grid, 53 points a line to 3 m ahead, is refused.
 
 ## Checks
 

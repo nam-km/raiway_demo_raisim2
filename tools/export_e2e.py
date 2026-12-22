@@ -20,7 +20,7 @@ from ruamel.yaml import YAML
 DEMO = os.path.realpath(os.path.join(os.path.dirname(__file__), ".."))
 OUT = os.path.join(DEMO, "rsc/raiway")
 # SegwayController's observation: proprioception, the body grid, the tire lines; the estimator's history
-PROPRIO, GRID, TIRE_LINES, COMMAND = 28, 212, 32, 2
+PROPRIO, GRID, TIRE_LINES, COMMAND = 28, 204, 32, 2
 OB_DIM = PROPRIO + GRID + TIRE_LINES
 EST_HEAD, EST_FRAMES, EST_STRIDE = 16, 4, 2
 URDF = "rsc/Raiway/urdf/raiway_param_20inch_new.urdf"

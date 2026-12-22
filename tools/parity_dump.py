@@ -67,7 +67,7 @@ gc, gv = np.zeros(env.num_gc, dtype=np.float32), np.zeros(env.num_gv, dtype=np.f
 # the env's map on its own 0.02 m nodes, taken before the rollout since a finished episode regenerates it; as far as the command
 # can drive plus the scan's reach
 env.get_state(gc, gv)
-reach = abs(args.vx) * args.seconds + 4.5
+reach = abs(args.vx) * args.seconds + 5.5
 lo = np.floor((gc[:2] - reach) / GRID).astype(int)
 hi = np.ceil((gc[:2] + reach) / GRID).astype(int)
 xs, ys = GRID * np.arange(lo[0], hi[0] + 1), GRID * np.arange(lo[1], hi[1] + 1)

@@ -83,7 +83,7 @@ int main(int, char* argv[]) {
   check(std::abs(demo.heightMap()->getHeight(mid(small.stretches[0]), 0.0) - 0.3) < 1e-9, "a 0.3 m box is 0.3 m high");
   check(std::abs(small.stretches[1].x1 - small.stretches[1].x0 - 1.2) < 1e-9, "a 1.2 m gap is 1.2 m wide");
   check(std::abs(demo.heightMap()->getHeight(small.stretches[2].x1 + 1.0, 0.0) - 0.75) < 1e-9, "five 0.15 m risers climb 0.75 m");
-  check(small.stretches[3].size.rfind("8 x riser 9.4 cm", 0) == 0, "0.75 m down in risers no higher than 0.1 m is 8 risers of 9.4 cm (" + small.stretches[3].size + ")");
+  check(small.stretches[3].size == "8 x riser 9.4 cm, tread 0.24 m", "0.75 m down in risers no higher than 0.1 m is 8 risers of 9.4 cm on 0.24 m treads (" + small.stretches[3].size + ")");
   const double spawn = demo.robot()->getGeneralizedCoordinate()[0];
   check(demo.start() == 2 && std::abs(spawn - (small.stretches[2].x0 - 3.0)) < 1e-9 && !demo.fallen(), "starting at STAIRS UP puts the robot 3 m before them, standing");
   for (size_t k = 0; k < obstacles.size(); k++) {
@@ -111,9 +111,25 @@ int main(int, char* argv[]) {
   demo.robot()->setGeneralizedCoordinate(gc);
   check(demo.fallReason() == "wheel in the pit", "a wheel 0.5 m down in the pit is a fall (" + demo.fallReason() + ")");
 
-  /// the drop is split into the fewest risers no higher than the asked one, so a short flight cannot end in one riser past training's range
-  const Course shortFlight = buildCourse({0.3, 1.2, 0.05, obstacles[3].max, 0.1, 0.1}, track);
-  check(shortFlight.stretches[3].size.rfind("2 x riser 12.5 cm", 0) == 0, "0.25 m down under a 16.8 cm riser is 2 risers of 12.5 cm (" + shortFlight.stretches[3].size + ")");
+  /// the drop is split into the fewest risers no higher than the asked one, so a flight cannot end in one riser past training's range;
+  /// a riser past 0.16 m tan 35 deg widens the tread so that the flight stays at STAIRS_DOWN's 35 degrees or under
+  const Course tallFlight = buildCourse({0.3, 1.2, 0.15, obstacles[3].max, 0.1, 0.1}, track);
+  check(obstacles[3].max == 0.4 && tallFlight.stretches[3].size == "2 x riser 37.5 cm, tread 0.62 m",
+        "0.75 m down under a 40 cm riser is 2 risers of 37.5 cm on 0.62 m treads (" + tallFlight.stretches[3].size + ")");
+  const double tallTread = tallFlight.stretches[3].x1 - tallFlight.stretches[3].x0;
+  check(std::abs(tallTread - (0.375 / std::tan(kStairMaxSlope) + 0.5 * kStairDownTreadSpread)) < 1e-9, "that tread is the 35 degree floor plus half the spread");
+
+  /// SegwayController::updateHeightScan: 4 lines of 51 points 0.1 m apart, from 1 m behind the base to 4 m ahead of it
+  demo.setCourse(buildCourse(sizes, track));
+  demo.control(0.0, 0.0);
+  const auto& scan = demo.scanPoints();
+  const double baseX = demo.robot()->getGeneralizedCoordinate()[0];
+  bool gridReach = kLinePoints == 51 && kGridDim == 204 && kObDim == 264;
+  for (int line = 0; line < 2 * kGridLines; line++) {
+    gridReach &= std::abs(scan[line * kLinePoints][0] - (baseX - 1.0)) < 1e-9 && std::abs(scan[(line + 1) * kLinePoints - 1][0] - (baseX + 4.0)) < 1e-9;
+    for (int j = 1; j < kLinePoints; j++) gridReach &= std::abs(scan[line * kLinePoints + j][0] - scan[line * kLinePoints + j - 1][0] - 0.1) < 1e-9;
+  }
+  check(gridReach, "the body grid is 4 lines of 51 points 0.1 m apart, from 1 m behind the base to 4 m ahead");
 
   /// Environment::terrainRandomization draws the ground friction from U(0.4, 1.2), on the 35 degree slope from U(1.3 tan 35 deg, 2); setRestitutionCoeff
   /// draws the coefficient in [0.2, 0.5) and its threshold from U(0.1, 0.8)
