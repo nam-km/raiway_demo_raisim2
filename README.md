@@ -73,8 +73,8 @@ web/build_site.sh                    # downloads webassembly-sdk-2.23.0 into bui
 python3 build-web/webassembly-sdk-2.23.0/share/rayrai/web/serve.py --directory build-web/site   # http://localhost:8000
 ```
 
-The `main` branch's Pages workflow builds this branch into `/umv/`; a push here does not deploy, so after updating it
-run the `pages.yml` workflow on `main`.
+The `main` branch's Pages workflow builds this branch into `/umv/`. A push here starts that workflow
+(`.github/workflows/redeploy.yml`), so the page follows this branch a few minutes later.
 
 Native, with raisim2Lib next to this directory (or `-DRAISIM2LIB_DIR`), a C++20 compiler, CMake 3.18 and the RaiSim
 activation file in `~/.raisim`:
