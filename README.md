@@ -1,8 +1,8 @@
 # Raiway trail racing (UMV) demo on RaiSim2
 
 One trail-racing policy of the Raiway wheel-legged robot, trained as in TENa
-([arXiv:2611.15280](https://arxiv.org/abs/2611.15280)) by `raisimGymForSegway`, branch `raiway_umv` at commit `3dd3ab18`
-with working-tree changes not committed there yet (run `2026-12-24-04-51-57-5491-MLP`; the policy is the weight average
+([arXiv:2611.15280](https://arxiv.org/abs/2611.15280)) by `raisimGymForSegway`, branch `raiway_umv` at commit `478f43e3`
+(run `7_32k_seeds_entropy/72_dense_near_s5_from66_32k` of its data folder; the policy is the weight average
 of its `full_30000.pt` to `full_32000.pt`, folder `best_avg5_5491_30000-32000`). Nobody commands it: it reads a height
 and label scan around and ahead of it, races down the trail of a parkour track to the final zone and stands there.
 RaiSim2, the training environment's own code and the policy (its deterministic mean action) run in WebAssembly on the
