@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Runs an episode of the exported policy in the training env (tools/parity_dump.py) and again in the demo (build/raiway_parity).
-# usage: tools/parity.sh <training repo> <data dir holding the run> [python] --track STAIRS --level 3 [--random --seed 7] [--float64]
+# usage: tools/parity.sh <training repo> <data dir holding the run> [python] --track STAIRS --level 12 [--random --seed 7] [--float64]
 set -euo pipefail
 cd "$(dirname "$0")/.."
 train="$(realpath "$1")" data="$(realpath "$2")"

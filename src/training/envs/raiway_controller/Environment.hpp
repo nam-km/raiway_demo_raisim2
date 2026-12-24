@@ -35,13 +35,23 @@ namespace raisim {
             readActuatorCfg(cfg);
             loadRobot();
             controller_.create(&world_);
+            if (emMor_) {
+                /// the EM-MOR is where the motors' speed tops out, so the URDF's 25 rad/s limit impulse would only clip it early; the controller has read it for the wheels' range
+                raisim::VecDyn unlimited = segway_->getJointVelocityLimits();
+                unlimited.e().setConstant(std::numeric_limits<double>::infinity());
+                segway_->setJointVelocityLimits(unlimited);
+            }
             controller_.readYaml(cfg);
-            simulation_dt_ = controller_.getSimDt();
-            control_dt_ = controller_.getConDt();
+            double simDt, conDt;
+            READ_YAML(double, simDt, cfg["simulation_dt"])
+            READ_YAML(double, conDt, cfg["control_dt"])
+            setSimulationTimeStep(simDt);
+            setControlTimeStep(conDt);
 
             READ_YAML(double, maxTime_, cfg["episode"]["max_time"])
             READ_YAML(double, parkourPace_, cfg["episode"]["parkour_pace"])
-            RSFATAL_IF(maxTime_ <= 0.0 || parkourPace_ <= 0.0, "episode: max_time and parkour_pace must be positive")
+            READ_YAML(double, standTime_, cfg["episode"]["stand_time"])
+            RSFATAL_IF(maxTime_ <= 0.0 || parkourPace_ <= 0.0 || standTime_ <= 0.0, "episode: max_time, parkour_pace and stand_time must be positive")
             terrainGenerator_.readYaml(cfg["terrain"]);
             READ_YAML(bool, randomizeTerrain_, cfg["terrain"]["randomize"])
             READ_YAML(int, levels_, cfg["curriculum"]["levels"])
@@ -328,10 +338,8 @@ namespace raisim {
             segway_->setControlMode(raisim::ControlMode::FORCE_AND_TORQUE);
             if (emMor_) {
                 segway_->setActuators(makeActuators());
-                /// the EM-MOR is where the motors' speed tops out, so the URDF's 25 rad/s limit impulse would only clip it early
-                raisim::VecDyn unlimited = segway_->getJointVelocityLimits();
-                unlimited.e().setConstant(std::numeric_limits<double>::infinity());
-                segway_->setJointVelocityLimits(unlimited);
+                morLower_.resize(segway_->getNumberOfActuators());
+                morUpper_.resize(segway_->getNumberOfActuators());
             }
 
             for (const char *wheel : {"Segway_L_WHEEL", "Segway_R_WHEEL"}) {
@@ -390,7 +398,10 @@ namespace raisim {
             /// Coulomb friction smoothed over 0.1 rad/s, so it does not chatter at standstill under the explicit step, plus viscous damping
             for (int i = 0; i < nJoints_; i++)
                 frictionTorque_[6 + i] = -jointFrictions_[i] * std::tanh(jointVel[i] / 0.1) - jointDampings_[i] * jointVel[i];
+            controller_.requestedTorque_ = requested;
             if (emMor_) {
+                segway_->getActuatorTorqueBounds(morLower_, morUpper_);
+                controller_.morExcess_ = (requested - morUpper_.e()).cwiseMax(0.0).sum() + (morLower_.e() - requested).cwiseMax(0.0).sum();
                 /// the EM-MOR clips only actuator torques, so the friction stays a generalized force
                 segway_->setActuatorTorques(requested);
                 segway_->setGeneralizedForce(frictionTorque_);
@@ -442,6 +453,7 @@ namespace raisim {
             /// RaiSim clears external forces after every integration
             segway_->setExternalForce(0, externalForceW_);
             segway_->setExternalTorque(0, externalTorqueW_);
+            controller_.rememberWheels();
             world_.integrate();
             if (server_) server_->unlockVisualizationServerMutex();
             controller_.updateStateVariables(terrainGenerator_);
@@ -470,7 +482,8 @@ namespace raisim {
             return controller_.failCause() != RaiboController::FAIL_NONE;
         }
 
-        [[nodiscard]] bool isTimeout() const { return episodeTime_ >= episodeLength_ - 1e-9; }
+        /// the time limit, or stand_time in the final zone: either is a cut the value bootstraps over, so standing longer teaches nothing more
+        [[nodiscard]] bool isTimeout() const { return episodeTime_ >= episodeLength_ - 1e-9 || (reachedFinal_ && episodeTime_ - timeToFinal_ >= standTime_ - 1e-9); }
 
         std::array<double, outcomeColumns_> takeEpisodeOutcomes() {
             const auto taken = outcomes_;
@@ -519,6 +532,8 @@ namespace raisim {
         static constexpr int getValueObDim() { return RaiboController::getValueObDim(); }
         static constexpr int getActionDim() { return RaiboController::getActionDim(); }
         static constexpr bool isBooleanOb(int k) { return RaiboController::isBooleanOb(k); }
+        [[nodiscard]] Eigen::MatrixXd getActionTargetRange() const { return controller_.getActionTargetRange(); }
+        static std::vector<std::string> getActionGroups() { return RaiboController::getActionGroups(); }
         int getGcDim() { return gcDim_; }
         int getGvDim() { return gvDim_; }
 
@@ -547,7 +562,7 @@ namespace raisim {
         double testDifficulty_ = 0.0;
         std::array<double, outcomeColumns_> outcomes_{};
 
-        double simulation_dt_ = 0.0025, control_dt_ = 0.01, maxTime_ = 16.0, parkourPace_ = 1.5, episodeLength_ = 16.0;
+        double simulation_dt_ = 0.0025, control_dt_ = 0.01, maxTime_ = 16.0, parkourPace_ = 1.5, standTime_ = 1e9, episodeLength_ = 16.0;
         bool episodeActive_ = false, reachedFinal_ = false;
         double episodeTime_ = 0.0, timeToFinal_ = 0.0, distanceToFinal_ = 0.0;
 
@@ -555,6 +570,7 @@ namespace raisim {
         Eigen::VectorXd gc_init_, gv_init_, genForce_, frictionTorque_, jointFrictions_, jointDampings_;
 
         bool emMor_ = false;
+        raisim::VecDyn morLower_, morUpper_;
         double gearRatio_ = 7.15, motorTorqueConstant_ = 0.281, motorTerminalResistance_ = 0.140, busVoltageMin_ = 56.0, busVoltageMax_ = 63.0;
         static constexpr double wheelRadius_ = 0.254, wheelDistance_ = 0.09745, wheelThickness_ = 0.052, wheelMass_ = 1.46382;
         static constexpr double staticFrictionVelocity_ = 0.01;

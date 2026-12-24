@@ -25,11 +25,11 @@ namespace raisim {
 /// unidirectional terrain patches with the navigation task painted on them: a height grid and a label grid (arXiv 2611.15280, section 3.1)
 class RandomHeightMapGenerator {
 public:
-    enum class GroundType : int { STAIRS, WAVES, JUMPS, DROPS, ROCKS, CURVES, SKINNIES, ROOTS, RAMPS,
+    enum class GroundType : int { STAIRS, WAVES, JUMPS, DROPS, ROCKS, CURVES, ROOTS, RAMPS,
                                   PARKOUR_SLALOM, PARKOUR_BOXES, PARKOUR_RAMPS, PARKOUR_PLATFORM,
                                   PARKOUR_GAPS, PARKOUR_STAIRS, PARKOUR_CURBS, PARKOUR_STONES, PARKOUR_BUMPS, PARKOUR_SLOPES, PARKOUR_CIRCUIT, PARKOUR_MIXED,
                                   PARKOUR_BENDS, PARKOUR_STEPS, PARKOUR_ROUGH_HILL, PARKOUR_STEPS_INCLINE, PARKOUR_TERRACES };
-    static constexpr int typeNum = 26, trailTypeNum = 9;
+    static constexpr int typeNum = 25, trailTypeNum = 8;
     enum Label : uint8_t { OFF_TRAIL = 0, TRAIL = 1, START = 2, FINAL = 3, ILLEGAL = 4 };
     /// a stretch the trail leaves the ground over, from its take-off edge to its landing edge
     struct Gap { Eigen::Vector2d from, to; };
@@ -37,7 +37,7 @@ public:
     static bool isParkour(GroundType type) { return int(type) >= trailTypeNum; }
 
     static const std::array<std::string, typeNum> &names() {
-        static const std::array<std::string, typeNum> all = {"STAIRS", "WAVES", "JUMPS", "DROPS", "ROCKS", "CURVES", "SKINNIES", "ROOTS", "RAMPS",
+        static const std::array<std::string, typeNum> all = {"STAIRS", "WAVES", "JUMPS", "DROPS", "ROCKS", "CURVES", "ROOTS", "RAMPS",
                                                               "PARKOUR_SLALOM", "PARKOUR_BOXES", "PARKOUR_RAMPS", "PARKOUR_PLATFORM",
                                                               "PARKOUR_GAPS", "PARKOUR_STAIRS", "PARKOUR_CURBS", "PARKOUR_STONES", "PARKOUR_BUMPS",
                                                               "PARKOUR_SLOPES", "PARKOUR_CIRCUIT", "PARKOUR_MIXED", "PARKOUR_BENDS", "PARKOUR_STEPS",
@@ -51,7 +51,7 @@ public:
         return GroundType(found - names().begin());
     }
 
-    /// riser, crest, lip, ledge, rock, plank and root height [m], heading and slope [rad], the largest height or depth under a track's path [m] (a bound for the bump fields, whose slope may cap them first, and for the blocks, which draw their heights): zero at difficulty 0 as in the released presets, but for a 1 cm rock or root and the sizes the e2e laws below start from
+    /// riser, crest, lip, ledge, rock and root height [m], heading and slope [rad], the largest height or depth under a track's path [m] (a bound for the bump fields, whose slope may cap them first, and for the blocks, which draw their heights): zero at difficulty 0 as in the released presets, but for a 1 cm rock or root and the sizes the e2e laws below start from
     static double elementSize(GroundType type, double difficulty) {
         switch (type) {
             case GroundType::STAIRS: return riserAt(difficulty);
@@ -60,7 +60,6 @@ public:
             case GroundType::DROPS: return 0.7 * difficulty;
             case GroundType::ROCKS: return lerp(0.01, 0.2, difficulty);
             case GroundType::CURVES: return 55. * deg * difficulty;
-            case GroundType::SKINNIES: return 0.3 * difficulty;
             case GroundType::ROOTS: return lerp(0.01, 0.12, difficulty);
             case GroundType::RAMPS: return 25. * deg * difficulty;
             case GroundType::PARKOUR_SLALOM: return slalomTop * difficulty;
@@ -91,13 +90,14 @@ public:
     static double pitDepthAt(double difficulty) { const double t = std::min(1., difficulty / 0.3); return lerp(0.05, 1.0, t * t); }
     static double stoneRiseAt(double difficulty) { return lerp(0.05, 0.3, difficulty); }
     static double stoneDropAt(double difficulty) { return lerp(0.05, 0.8, difficulty * difficulty); }
+    /// the share of its full width a slot between stones has: a wheel rolls over the first ones, and they are full from the level a flat pit is full deep from
+    static double slotShareAt(double difficulty) { return lerp(slotStart, 1., std::min(1., difficulty / slotFullAt)); }
     static double stepTopAt(double difficulty) { return lerp(0.05, 0.4, difficulty); }
     /// a flight's tread, widened from the one it is drawn with where its riser would climb steeper than stairSlope, by a cell more on a track, whose faces snap to the grid
     static double treadFor(double riser, double tread) { return std::max(tread, riser / std::tan(stairSlope) + cellMax); }
     static double jumpGap(double difficulty) { return 2.0 * difficulty; }
     static double jumpPitDepth(double difficulty) { return lerp(0.2, 0.8, difficulty); }
     [[nodiscard]] double trailWidth(double difficulty) const { return lerp(trailWidthEasy, trailWidthHard, difficulty); }
-    [[nodiscard]] double plankWidth(double difficulty) const { return lerp(trailWidthEasy, plankWidthHard, difficulty); }
 
     void readYaml(const Yaml::Node &terrain) {
         READ_YAML(double, gridSize, terrain["grid_size"])
@@ -110,10 +110,10 @@ public:
         READ_YAML(bool, trees, terrain["trees"])
         READ_YAML(double, labelFlipProb, terrain["label_flip_prob"])
         READ_YAML(double, parkourSkew, terrain["parkour_skew"])
-        RSFATAL_IF(gridSize <= 0. || border < gridSize || trailWidthHard < plankWidthHard || trailWidthEasy < trailWidthHard ||
+        RSFATAL_IF(gridSize <= 0. || border < gridSize || trailWidthHard <= 0. || trailWidthEasy < trailWidthHard ||
                    platformLength < 2. * (border + spawnMargin) || trailLength < leadIn + leadOut + 6. ||
                    labelFlipProb < 0. || labelFlipProb > 1. || parkourSkew < 0. || parkourSkew > skewMax,
-                   "terrain: needs grid_size > 0, border >= grid_size, trail_width_easy >= trail_width_hard >= 0.9, a platform that holds the spawn, "
+                   "terrain: needs grid_size > 0, border >= grid_size, trail_width_easy >= trail_width_hard > 0, a platform that holds the spawn, "
                    "a trail of 12 m or more, label_flip_prob in [0, 1] and parkour_skew in [0, " << skewMax << "]")
         RSFATAL_IF(gridSize > cellMax, "terrain: grid_size " << gridSize << " is coarser than the " << cellMax << " m the treads are sized for")
     }
@@ -150,6 +150,8 @@ public:
     Eigen::Vector2d finalCentre = Eigen::Vector2d::Zero();
     double pathLength = 0.;
     std::vector<Gap> gaps;
+    /// per vertex of a parkour track's pit floor, how far it lies below the pit's rim, the lowest top a wheel reaches it from; 0 elsewhere
+    std::vector<float> pitDrop;
     /// a trail patch's centreline y per grid column; empty on a parkour track
     std::vector<double> centreline;
     /// a parkour track's frame in the world: x = parkourMap (u, v), and the heights tilted by parkourTilt from the spawn on
@@ -165,6 +167,16 @@ public:
         const int column = columnOf(x), row = rowOf(y);
         if (column < 0 || column >= nx || row < 0 || row >= ny) return ILLEGAL;
         return Label(labels[row * nx + column]);
+    }
+
+    /// a contact this close above a pit-floor vertex is on the floor rather than on the pit's wall or lip
+    static constexpr double pitFloorBand = 0.03;
+    /// the drop of the pit floor at a point within pitFloorBand above its nearest vertex; 0 anywhere else
+    [[nodiscard]] double pitDropUnder(double x, double y, double z) const {
+        const int column = columnOf(x), row = rowOf(y);
+        if (column < 0 || column >= nx || row < 0 || row >= ny) return 0.;
+        const size_t k = size_t(row) * nx + column;
+        return z <= heights[k] + pitFloorBand ? pitDrop[k] : 0.;
     }
 
     [[nodiscard]] double heightAt(double x, double y) const {
@@ -201,7 +213,7 @@ public:
     }
 
     static constexpr double deg = M_PI / 180.;
-    static constexpr double plankWidthHard = 0.9, platformMargin = 1.5, spawnMargin = 1.5, trailShoulder = 0.4;
+    static constexpr double platformMargin = 1.5, spawnMargin = 1.5, trailShoulder = 0.4;
     static constexpr double stairTread = 0.30, leadIn = 3.0, leadOut = 3.0, dropWindow = 3.0;
     static constexpr double kickerAngle = 20. * deg, landingAngle = 15. * deg, landingRatio = 0.6;
     static constexpr double mildHeading = 15. * deg, slopeMax = 8. * deg, bermMax = 20. * deg, bermSpeed = 3.0, treeHeight = 2.0;
@@ -230,7 +242,7 @@ public:
     static constexpr double gapSpread = 0.2;
     static constexpr double climbTread = 0.67, descentTread = flightTread, curbWidth = 0.12, curbSpacing = 1.5, curbAngle = 30. * deg;
     static constexpr int climbSteps = 5, descentSteps = 12;
-    static constexpr double stoneStep = 0.03, stoneBank = 15. * deg, stoneMin = 0.3, stoneMax = 0.6, slotMin = 0.4, slotMax = 0.7, wheelLane = 0.2;
+    static constexpr double stoneStep = 0.03, stoneBank = 15. * deg, stoneMin = 0.3, stoneMax = 0.6, slotMin = 0.4, slotMax = 0.7, slotStart = 0.3, slotFullAt = 0.3, wheelLane = 0.2;
     static constexpr double bumpTop = 0.35, bumpFrequency = 0.6, bumpFade = 1.0, hillSlope = 35. * deg, hillTop = 1.0, plateRoll = 30. * deg, plateLength = 1.2, plateSlot = 0.4;
     static constexpr double circuitRadius = 2.5, roundTread = 0.8, circuitGap = 1.2, bendGap = 1.6;
     static constexpr int roundSteps = 3;
@@ -257,6 +269,7 @@ private:
         centerY = yMin + 0.5 * sizeY;
         heights.assign(size_t(nx) * ny, 0.);
         labels.assign(size_t(nx) * ny, OFF_TRAIL);
+        pitDrop.assign(size_t(nx) * ny, 0.f);
         gaps.clear();
         centreline.clear();
         parkourMap.setIdentity();
@@ -390,15 +403,6 @@ private:
             }
             z -= size;
         };
-        const auto plank = [&](double length) {
-            const int n = cells(length), fade = cells(0.5);
-            for (int k = 0; k < n; ++k, ++cursor) {
-                columns[cursor].trail = z;
-                columns[cursor].ground = z - size * std::min(1., std::min(k + 1, n - k) / double(fade));
-                columns[cursor].halfWidth = 0.5 * plankWidth(d);
-                columns[cursor].shoulder = gridSize;
-            }
-        };
 
         run(leadIn);
         if (type == GroundType::STAIRS) {
@@ -431,13 +435,6 @@ private:
                 const double after = draw(3., 6.);
                 if (left() < dropWindow + after + leadOut) break;
                 ledge();
-                run(after);
-            }
-        } else if (type == GroundType::SKINNIES) {
-            while (true) {
-                const double length = draw(4., 7.), after = draw(2., 4.);
-                if (left() < length + after + leadOut) break;
-                plank(length);
                 run(after);
             }
         } else if (type == GroundType::RAMPS) {
@@ -573,6 +570,8 @@ public:
         double inner = 0., outer = 0., from = 0., to = 0., fade = 0.;
         /// BOX only: the top's slope across, about the box's centreline
         double roll = 0.;
+        /// PIT only: how far below the ground the lowest stone or plate edge standing in it reaches, in the height's units; 0 for a pit cut into the ground
+        double rim = 0.;
         /// BUMPS only: wave numbers along and across [1/m], phase and weight of the waves summed over the box, which eases in over fade [m] at its sides
         std::vector<std::array<double, 4>> waves;
         /// BUMPS only: the height of the level terraces the field is rounded to, none at 0
@@ -854,7 +853,9 @@ public:
             straightDraft(t);
             double s = addHill(t, 4.0) + draw(rng, 2.5, 3.5);
             const double section = 5. * plateLength + 6. * plateSlot, side = sideOf(rng), peak = draw(rng, 20. * deg, plateRoll);
-            onPath(t, {Primitive::PIT, s + 0.5 * section, 0., 0., section, obstacleWidth, std::tan(plateRoll) * 0.5 * obstacleWidth + slotDepth});
+            Primitive slots{Primitive::PIT, s + 0.5 * section, 0., 0., section, obstacleWidth, std::tan(plateRoll) * 0.5 * obstacleWidth + slotDepth};
+            slots.rim = slots.height - slotDepth;
+            onPath(t, slots);
             for (double n : {-1.2, -0.6, 0., 0.6, 1.2}) t.pathLanes.push_back({s, s + section, n});
             /// plates rolled to one side across narrow slots, the roll growing a third of its peak from plate to plate and shrinking again
             for (double share : {1. / 3., 2. / 3., 1., 2. / 3., 1. / 3.}) {
@@ -1095,7 +1096,7 @@ private:
     /// HOLES at level 1 along the path from s0: a row of stones per wheel over a pit, each drawn on its own, both under one rise or dip and one bank into each bend; returns where the longer row ends
     static double addStones(Track &t, double d, double s0, double length, std::mt19937 &rng) {
         /// each row reaches past the centreline farther than a vertex of the 4 cm grid lies from it under the largest skew, so the centreline reads a stone wherever either row has one
-        const double half = 0.5 * obstacleWidth, overlap = 0.05, rise = stoneRiseAt(d) * draw(rng, -1., 1.), scale = draw(rng, 0.5, 1.);
+        const double half = 0.5 * obstacleWidth, overlap = 0.05, rise = stoneRiseAt(d) * draw(rng, -1., 1.), scale = draw(rng, 0.5, 1.), slot = slotShareAt(d);
         /// the bank's slope across the path: it leans into a bend and turns over by less than rollStep between the farthest-apart consecutive stones
         const auto bank = [&](double s) {
             const Piece &piece = t.pieceAt(s);
@@ -1122,7 +1123,7 @@ private:
             std::vector<Primitive> &stones = rows[side < 0.];
             double edge = s0;
             while (edge < s0 + length) {
-                const double from = edge + draw(rng, slotMin, slotMax) / stretch(edge, side, false);
+                const double from = edge + slot * draw(rng, slotMin, slotMax) / stretch(edge, side, false);
                 /// no shorter than stoneMin on the grid under the largest skew
                 const double to = from + draw(rng, stoneMin / (1. - 2. * skewMax), stoneMax) / stretch(from, side, true);
                 const double middle = 0.5 * (from + to), roll = d * bank(middle), sine = std::sin(M_PI * (middle - s0) / length);
@@ -1135,10 +1136,12 @@ private:
                 t.pathGaps.push_back({edge, from, side * wheelLane});
                 edge = to;
             }
-            const double exit = edge + draw(rng, slotMin, slotMax) / stretch(edge, side, false);
+            const double exit = edge + slot * draw(rng, slotMin, slotMax) / stretch(edge, side, false);
             t.pathGaps.push_back({edge, exit, side * wheelLane});
             for (double n : {0.2, 0.4, 0.6, 0.85, 1.1, 1.3}) t.pathLanes.push_back({s0, exit, side * n});
-            onPath(t, sized({Primitive::PIT, 0.5 * (s0 + exit), side * 0.5 * half, 0., exit - s0, half, stoneFloorDepth(d)}));
+            Primitive floor{Primitive::PIT, 0.5 * (s0 + exit), side * 0.5 * half, 0., exit - s0, half, stoneFloorDepth(d)};
+            floor.rim = floor.height - stoneDropAt(d);
+            onPath(t, sized(floor));
             end = std::max(end, exit);
         }
         /// the rise, cut so that two stones side by side differ by no more than stoneStep at the overlap's edges and the track does not tilt left and right from stone to stone
@@ -1400,7 +1403,7 @@ private:
             }
         }
 
-        std::vector<double> canon(heights.size(), 0.);
+        std::vector<double> canon(heights.size(), 0.), rim(heights.size(), 0.);
         std::vector<uint8_t> pitFloor(heights.size(), 0), covered(heights.size(), 0);
         /// pits first, so whatever stands in a pit stands on its floor, then the texture the obstacles stand on
         for (int layer = 0; layer < 3; ++layer)
@@ -1424,8 +1427,10 @@ private:
                 const auto lay = [&](size_t index, double u, double v) {
                     double height;
                     if (!heightOf(u, v, height)) return;
-                    if (!p.sized) height *= d;
+                    const double scale = p.sized ? 1. : d;
+                    height *= scale;
                     (p.kind == Primitive::PIT ? pitFloor : covered)[index] = 1;
+                    if (p.kind == Primitive::PIT && -height <= canon[index]) rim[index] = scale * p.rim;
                     canon[index] = p.kind == Primitive::PIT ? std::min(canon[index], -height)
                                  : p.kind == Primitive::BUMPS ? canon[index] + height
                                  : std::max(canon[index], height);
@@ -1496,7 +1501,10 @@ private:
         paintZone(t.spawn.head<2>(), START);
         paintZone(t.final, FINAL);
         for (size_t k = 0; k < labels.size(); ++k)
-            if (pitFloor[k] && labels[k] == TRAIL) labels[k] = OFF_TRAIL;
+            if (pitFloor[k]) {
+                if (labels[k] == TRAIL) labels[k] = OFF_TRAIL;
+                pitDrop[k] = float(std::max(0., -canon[k] - rim[k]));
+            }
 
         /// the paper's boundary bleed: a vertex on a semantic boundary takes a neighbour's label with probability labelFlipProb
         if (randomize && labelFlipProb > 0.) {

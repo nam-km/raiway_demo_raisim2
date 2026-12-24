@@ -37,7 +37,7 @@ bool regionMatchesActuator(const Motor& region, const raisim::ActuatorDefinition
 int main(int, char* argv[]) {
   UmvDemo demo(exampleRscPath(argv[0], "raiway"));
   const auto& tracks = demo.tracks();
-  check(tracks.size() == 17 && demo.levels() == 10, "the policy's cfg.yaml trains 17 parkour tracks on 10 levels");
+  check(tracks.size() == 17 && demo.levels() == 37, "the policy's cfg.yaml trains 17 parkour tracks on 37 levels");
 
   /// every track's patch, at its easiest and hardest level, starts the robot on its start zone and paints a final zone a path's length away
   bool spawnOnStart = true, finalPainted = true, lengths = true;
@@ -50,8 +50,8 @@ int main(int, char* argv[]) {
       finalPainted &= t.labelAt(t.finalCentre[0], t.finalCentre[1]) == Terrain::FINAL;
       lengths &= t.pathLength > 5.0 && std::abs(demo.episodeLength() - t.pathLength / demo.parkourPace()) < 1e-12;
     }
-  check(spawnOnStart, "every track at levels 0 and 9 spawns the robot on its START zone");
-  check(finalPainted, "every track at levels 0 and 9 paints FINAL at the final zone's centre");
+  check(spawnOnStart, "every track at its lowest and highest level spawns the robot on its START zone");
+  check(finalPainted, "every track at its lowest and highest level paints FINAL at the final zone's centre");
   check(lengths, "an episode lasts the path to the final zone at the parkour pace");
 
   /// the panel's seed is the patch: the same seed draws the same random patch, another seed another, and resets keep it
@@ -80,7 +80,7 @@ int main(int, char* argv[]) {
   for (int k = 0; k < 20; k++) standing &= demo.stepEpisode(demo.act()) == End::kRunning;
   check(standing, "the robot spawns standing and its first 0.2 s end nothing");
 
-  /// an episode the robot survives times out at its length; the page then holds the end, its time frozen, and starts the next
+  /// an episode the robot survives times out its stand time after reaching the final zone; the page then holds the end, its time frozen, and starts the next
   demo.setPatch({0, 0, false, 1});
   const int length = int(std::ceil(demo.episodeLength() / demo.controlDt() - 1e-9));
   int steps = 0;
@@ -88,8 +88,9 @@ int main(int, char* argv[]) {
     demo.tick(0.5);
     steps++;
   }
-  const bool timedOut = demo.end() == End::kTimeOut && steps == length && demo.reachedFinal() && demo.timeToFinal() < demo.episodeLength();
-  check(timedOut, "SLALOM level 0 times out after its " + std::to_string(length) + " steps, past reaching the final zone");
+  const int stood = int(std::ceil((demo.timeToFinal() + demo.standTime()) / demo.controlDt() - 1e-9));
+  const bool timedOut = demo.end() == End::kTimeOut && demo.reachedFinal() && steps == stood && stood < length;
+  check(timedOut, "SLALOM level 0 times out its stand time after reaching the final zone, at step " + std::to_string(stood) + " of " + std::to_string(length));
   const double frozen = demo.episodeTime();
   bool held = true;
   for (int k = 0; k < 49; k++) {

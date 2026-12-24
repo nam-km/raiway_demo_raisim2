@@ -1,4 +1,4 @@
-raiway_policy 5
-checkpoint 2026-12-21-07-24-07-5444-MLP/full_16000.pt
-label UMV baseline (run 2026-12-21, iteration 16000)
+raiway_policy 6
+checkpoint best_avg5_5491_30000-32000/full_32000.pt
+label scan dense near the wheels, 32,000 iterations, average of 5 checkpoints
 layers 4 535 512 512 512 6

@@ -221,7 +221,8 @@ void drawPanel(Controls& c, const UmvDemo& demo, double realTime, const JointHis
   const Patch& p = demo.patch();
   ImGui::Text("%s level %d (d = %.2f), %s", UmvDemo::trackName(tracks[p.track]).c_str(), p.level, double(p.level) / (demo.levels() - 1),
               p.random ? ("random patch, seed " + std::to_string(p.seed)).c_str() : "regular patch");
-  ImGui::Text("Episode    %.1f s: the %.1f m path at %.1f m/s", demo.episodeLength(), demo.pathLength(), demo.parkourPace());
+  ImGui::Text("Episode    %.1f s: the %.1f m path at %.2f m/s, or %.1f s in the final zone", demo.episodeLength(), demo.pathLength(), demo.parkourPace(),
+              demo.standTime());
   ImGui::Text("Elapsed    %.2f s", demo.episodeTime());
   if (demo.reachedFinal()) ImGui::Text("Final zone reached in %.2f s", demo.timeToFinal());
   else ImGui::TextDisabled("Final zone not reached yet");

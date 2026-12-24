@@ -1,6 +1,6 @@
 """Roll the UMV policy out in the training env (its python module and torch policy) and dump what the demo must reproduce.
 
-    python tools/parity_dump.py --train <training repo> -w <RUN>/full_N.pt --track STAIRS --level 3 [--random --seed 7] -o dump.txt
+    python tools/parity_dump.py --train <training repo> -w <RUN>/full_N.pt --track STAIRS --level 12 [--random --seed 7] -o dump.txt
 
 The env runs in test mode, as the demo does, on the patch the training tester builds after setSeed(seed): one episode of
 the policy's mean action until it fails or times out. Per control step the dump holds the state the observation was
@@ -45,9 +45,10 @@ cfg = YAML().load(open(os.path.join(run_dir, "cfg.yaml")))
 ecfg = cfg["environment"]
 ecfg.update(num_envs=1, num_threads=1, render=False, test_mode=True)
 ecfg["visualize"]["scan"] = False
-env = VecEnv(RaisimGymForSegway(train + "/rsc", dump(ecfg, Dumper=RoundTripDumper)), ecfg)
-policy = PPO.ActorCritic(env.num_obs, env.num_value_obs, env.num_acts, cfg["architecture"]["hidden"], cfg["ppo"]["init_noise_std"])
-policy.load_state_dict(torch.load(args.weight, map_location="cpu", weights_only=False)["policy_state_dict"])
+env = VecEnv(RaisimGymForSegway(train + "/rsc", dump(ecfg, Dumper=RoundTripDumper, block_seq_indent=2)), ecfg)
+state = torch.load(args.weight, map_location="cpu", weights_only=False)["policy_state_dict"]
+policy = PPO.ActorCritic(env.num_obs, env.num_value_obs, env.num_acts, cfg["architecture"]["hidden"], state["action_unit"])
+policy.load_state_dict(state)
 policy.eval()
 if args.float64:
     policy.double()

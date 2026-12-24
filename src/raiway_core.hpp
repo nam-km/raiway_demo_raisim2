@@ -37,11 +37,13 @@ struct Mlp {
   }
 };
 
-/// A checkpoint as tools/export_umv.py writes it (version 5): the observation normalizer and the actor, whose mean is the action.
+/// A checkpoint as tools/export_umv.py writes it (version 6): the observation normalizer, the actor and the unit its output is scaled by before tanh.
 struct Policy {
   std::string checkpoint, label;
-  Eigen::VectorXd obMean, obVar;
+  Eigen::VectorXd obMean, obVar, actionUnit;
   Mlp actor;
+  /// ppo.py's act_inference(): the mean action, squashed into [-1, 1]
+  Eigen::VectorXd act(const Eigen::VectorXd& normalizedOb) const { return actor(normalizedOb).cwiseProduct(actionUnit).array().tanh(); }
 };
 
 Policy loadPolicy(const std::string& dir) {
@@ -57,7 +59,7 @@ Policy loadPolicy(const std::string& dir) {
   int version, layers;
   expect("raiway_policy");
   in >> version;
-  RSFATAL_IF(version != 5, path << ": policy file version " << version << ", not a UMV policy's version 5; export it with tools/export_umv.py")
+  RSFATAL_IF(version != 6, path << ": policy file version " << version << ", not a tanh-squashed UMV policy's version 6; export it with tools/export_umv.py")
   expect("checkpoint");
   in >> p.checkpoint;
   expect("label");
@@ -87,7 +89,8 @@ Policy loadPolicy(const std::string& dir) {
     p.actor.W.push_back(Eigen::Map<const Eigen::Matrix<double, -1, -1, Eigen::RowMajor>>(w.data(), widths[l + 1], widths[l]));
     p.actor.b.push_back(read(widths[l + 1]));
   }
-  RSFATAL_IF(bin.peek() != std::char_traits<char>::eof(), dir << "/policy.bin is longer than policy.txt's layers")
+  p.actionUnit = read(widths.back());
+  RSFATAL_IF(bin.peek() != std::char_traits<char>::eof(), dir << "/policy.bin is longer than policy.txt's layers and action unit")
   return p;
 }
 
@@ -138,6 +141,7 @@ class UmvDemo {
     /// the panel picks every patch, so the environment never draws a new one by itself
     cfg["curriculum"]["episodes_per_patch"] = std::to_string(std::numeric_limits<int>::max());
     READ_YAML(double, parkourPace_, cfg["episode"]["parkour_pace"])
+    READ_YAML(double, standTime_, cfg["episode"]["stand_time"])
     READ_YAML(int, levels_, cfg["curriculum"]["levels"])
     const Yaml::Node& types = cfg["terrain"]["types"];
     for (auto it = types.Begin(); it != types.End(); it++)
@@ -209,7 +213,7 @@ class UmvDemo {
   const Eigen::VectorXf& act() {
     env_->observe(ob_, valueOb_);
     normalizedOb_ = ((ob_.cast<double>() - policy_.obMean).cwiseQuotient((policy_.obVar.array() + kObEpsilon).sqrt().matrix())).cast<float>();
-    action_ = policy_.actor(normalizedOb_.cast<double>()).cast<float>();
+    action_ = policy_.act(normalizedOb_.cast<double>()).cast<float>();
     return action_;
   }
 
@@ -248,6 +252,8 @@ class UmvDemo {
   /// Environment::buildTerrain's length of a parkour episode: the path to the final zone at the parkour pace
   double pathLength() const { return terrain().pathLength; }
   double parkourPace() const { return parkourPace_; }
+  /// Environment::isTimeout's other cut: an episode ends this long after the final zone is reached
+  double standTime() const { return standTime_; }
   double episodeLength() const { return terrain().pathLength / parkourPace_; }
   static const char* failName(Controller::FailCause cause) {
     switch (cause) {
@@ -276,8 +282,8 @@ class UmvDemo {
   std::vector<Terrain::GroundType> tracks_;
   Motor motor_{};
   Patch patch_;
-  int levels_ = 10;
-  double parkourPace_ = 1.5, conDt_ = 0.01;
+  int levels_ = 37;
+  double parkourPace_ = 1.5, standTime_ = 2.0, conDt_ = 0.01;
   Eigen::VectorXf ob_, valueOb_, normalizedOb_, action_;
   End end_ = End::kRunning;
   bool reached_ = false;

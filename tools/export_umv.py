@@ -11,10 +11,10 @@ import shutil
 
 import numpy as np
 import torch
-from ruamel.yaml import YAML
+from ruamel.yaml import YAML, RoundTripDumper, dump
 
 ENV_SOURCES = ("Environment.hpp", "SegwayController.hpp", "RandomHeightMapGenerator.hpp")
-VERSION = 5
+VERSION = 6
 
 parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
 parser.add_argument("checkpoint", help="<run>/full_N.pt of raisimGymForSegway's raiway_umv")
@@ -35,9 +35,10 @@ for name in ENV_SOURCES + ("cfg.yaml", "ppo.py", "mean%d.csv" % iteration, "var%
 
 with open(os.path.join(run_dir, "ppo.py")) as f:
     ppo_source = f.read()
-# the demo's actor is linear layers with ELU between them and an unbounded mean, as ppo.py's mlp() builds it
-if "nn.ELU()" not in ppo_source or "def act_inference(self, obs):\n        return self.actor(obs)" not in ppo_source:
-    raise SystemExit("%s/ppo.py no longer builds the actor as linear layers with ELU and an unbounded mean; update the demo's Mlp first" % run_dir)
+# the demo's action is tanh(action_unit * mlp(obs)), linear layers with ELU between them, as ppo.py's ActorCritic computes it
+if ("nn.ELU()" not in ppo_source or "return self.actor(obs) * self.action_unit" not in ppo_source
+        or "def act_inference(self, obs):\n        return torch.tanh(self.mean(obs))" not in ppo_source):
+    raise SystemExit("%s/ppo.py does not compute the action as tanh(action_unit * mlp(obs)) with ELU layers; update the demo's Policy first" % run_dir)
 
 cfg = YAML().load(open(os.path.join(run_dir, "cfg.yaml")))
 hidden = list(cfg["architecture"]["hidden"])
@@ -48,6 +49,11 @@ while "actor.%d.weight" % k in state:
     layers.append((state["actor.%d.weight" % k].numpy().astype(np.float32), state["actor.%d.bias" % k].numpy().astype(np.float32)))
     k += 2
 widths = [layers[0][0].shape[1]] + [w.shape[0] for w, _ in layers]
+if "tanh_squashed" not in state or not bool(state["tanh_squashed"]):
+    raise SystemExit("%s is not a tanh-squashed policy, the only kind the demo runs" % checkpoint)
+action_unit = state["action_unit"].numpy().astype(np.float32)
+if action_unit.shape != (widths[-1],):
+    raise SystemExit("the action unit has %s entries, the actor acts on %d" % (action_unit.shape, widths[-1]))
 if widths[1:-1] != hidden:
     raise SystemExit("the actor's hidden widths %s disagree with cfg.yaml's architecture.hidden %s" % (widths[1:-1], hidden))
 mean = np.loadtxt(os.path.join(run_dir, "mean%d.csv" % iteration), dtype=np.float32)
@@ -57,9 +63,9 @@ if mean.shape != (widths[0],) or var.shape != (widths[0],):
 
 out = os.path.join(repo, "rsc", "raiway", "policy")
 os.makedirs(out, exist_ok=True)
-# float32 little-endian: the normalizer's mean and variance, then per layer its weight (row-major, out x in) and bias
+# float32 little-endian: the normalizer's mean and variance, per layer its weight (row-major, out x in) and bias, then the action unit
 with open(os.path.join(out, "policy.bin"), "wb") as f:
-    for array in [mean, var] + [a for layer in layers for a in layer]:
+    for array in [mean, var] + [a for layer in layers for a in layer] + [action_unit]:
         f.write(np.ascontiguousarray(array, dtype="<f4").tobytes())
 label = args.label or "%s, iteration %d" % (run, iteration)
 with open(os.path.join(out, "policy.txt"), "w") as f:
@@ -67,7 +73,9 @@ with open(os.path.join(out, "policy.txt"), "w") as f:
     f.write("checkpoint %s/%s\n" % (run, fname))
     f.write("label %s\n" % label)
     f.write("layers %d %s\n" % (len(layers), " ".join(str(w) for w in widths)))
-shutil.copyfile(os.path.join(run_dir, "cfg.yaml"), os.path.join(out, "cfg.yaml"))
+# the environment's Yaml.cpp reads a list only when its items are indented under their key, as the runner hands it the cfg
+with open(os.path.join(out, "cfg.yaml"), "w") as f:
+    f.write(dump(cfg, Dumper=RoundTripDumper, block_seq_indent=2))
 sources = os.path.join(repo, "src", "training", "envs", "raiway_controller")
 os.makedirs(sources, exist_ok=True)
 for name in ENV_SOURCES:
