@@ -187,10 +187,10 @@ Course buildCourse(const std::vector<double>& sizes, const Track& track, unsigne
   const double rollMax = std::tan(20.0 * M_PI / 180.0 * holeLevel), holesLength = 5.0;
   struct Stone { double a, b, h, roll; };
   std::array<std::vector<Stone>, 2> lanes;
+  /// a lane runs past the stretch, whose end cuts it as the spawn patch cuts the stones of HOLES
   for (auto& lane : lanes)
-    for (double a = x + 0.4 + 0.3 * u(gen);;) {
+    for (double a = x + 0.4 + 0.3 * u(gen); a < x + holesLength;) {
       const double b = a + 0.3 + 0.3 * u(gen);
-      if (b > x + holesLength - 0.4) break;
       lane.push_back({a, b, stone * (2.0 * u(gen) - 1.0), rollMax * (2.0 * u(gen) - 1.0)});
       a = b + 0.4 + 0.3 * u(gen);
     }

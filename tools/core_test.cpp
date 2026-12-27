@@ -171,6 +171,33 @@ int main(int, char* argv[]) {
   std::filesystem::remove_all(twin);
   check(everyField, "policies whose track blocks differ in any one field are refused");
 
+  /// the ground past the stones ends a lane's last hole as a stone would: on the wheels' lines no hole is longer than the 0.7 m training builds
+  std::string longHole;
+  for (unsigned seed = 0; seed < 300 && longHole.empty(); seed++) {
+    const double stone = 0.175, rollMax = std::tan(20.0 * M_PI / 180.0 * (stone - 0.05) / 0.25);
+    const Course layout = buildCourse({0.3, 1.2, 0.15, 0.1, 0.1, stone}, track, seed);
+    const Course::Stretch& holes = layout.stretches[5];
+    for (double y : {-0.3, 0.3}) {
+      const size_t row = size_t(std::lround((y + layout.halfWidth) / kGrid));
+      int run = 0;
+      for (int i = 0; i < layout.nx; i++) {
+        const double x = layout.x0 + i * kGrid;
+        if (x < holes.x0 - kGrid || x > holes.x1 + kGrid) continue;
+        /// the floor lies at least 0.05 m under the lowest stone its place allows
+        if (layout.h[row * layout.nx + i] < -stone - rollMax * std::abs(y) - 0.025) {
+          run++;
+          continue;
+        }
+        /// a 0.7 m hole holds at most 35 nodes, and the reading is one cell more than it holds
+        if ((run + 1) * kGrid > 0.7 + kGrid + 1e-9 && longHole.empty())
+          longHole = "layout seed " + std::to_string(seed) + ", y " + std::to_string(y) + ": a hole of " + std::to_string((run + 1) * kGrid) + " m ends at x " +
+                     std::to_string(x - holes.x0) + " m of the stretch";
+        run = 0;
+      }
+    }
+  }
+  check(top.stretches[5].name == "HOLES" && longHole.empty(), "over 300 stone layouts no hole is longer than training's 0.7 m (" + longHole + ")");
+
   std::cout << (failures ? "FAIL" : "PASS") << std::endl;
   return failures ? 1 : 0;
 }
